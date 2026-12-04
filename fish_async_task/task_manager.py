@@ -1,7 +1,7 @@
 """
 异步任务管理器
 
-纯Python实现的异步任务管理器，支持线程池和动态伸缩。
+进程内异步任务管理器（Python 编排 + Rust 核心），线程池动态伸缩。
 适用于需要异步执行任务的场景，如后台任务处理、批量数据处理等。
 """
 
@@ -28,7 +28,7 @@ class TaskQueueFullError(Exception):
 
 
 class TaskManager:
-    """纯Python实现的异步任务管理器（线程池 + 动态伸缩）"""
+    """进程内异步任务管理器（Python 编排 + Rust 核心，线程池 + 动态伸缩）"""
 
     # 默认配置常量
     DEFAULT_QUEUE_SIZE = 1000
