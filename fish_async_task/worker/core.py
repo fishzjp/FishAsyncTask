@@ -44,6 +44,7 @@ class WorkerManager:
     DEFAULT_QUEUE_THRESHOLD_LOW = 10  # 默认缩容队列阈值
     DEFAULT_SCALE_UP_COOLDOWN = 5.0  # 默认扩容冷却期
     DEFAULT_SCALE_DOWN_COOLDOWN = 30.0  # 默认缩容冷却期
+    SCALE_UP_BATCH_LIMIT = 4  # 单次扩容批量上限（按积压量成批补充，受此封顶）
 
     # 实例属性类型声明
     _adaptive_manager: Optional["AdaptiveWorkerManager"]
@@ -187,7 +188,9 @@ class WorkerManager:
 
         当队列中的任务数量超过当前线程数时，自动创建新线程。
         线程数量不会超过 max_workers 限制。
-        使用自适应策略，考虑CPU使用率和队列积压情况。
+        使用自适应策略，考虑CPU使用率和队列积压情况；
+        突发积压时按积压量成批扩容（受 SCALE_UP_BATCH_LIMIT 封顶），
+        避免以每次 1 线程的速率追赶突发负载。
         """
         with self.threads_lock:
             current_thread_count = len(self.worker_threads)
@@ -202,11 +205,29 @@ class WorkerManager:
                 if self._adaptive_manager.should_scale_up(
                     current_thread_count, queue_size, cpu_usage
                 ):
-                    self._create_and_start_worker()
+                    self._scale_up_batch(current_thread_count, queue_size)
             else:
                 # 原始策略：队列积压超过当前线程数时扩容
                 if queue_size > current_thread_count:
-                    self._create_and_start_worker()
+                    self._scale_up_batch(current_thread_count, queue_size)
+
+    def _scale_up_batch(self, current_thread_count: int, queue_size: int) -> None:
+        """
+        按积压量成批创建工作线程（调用方需持有 threads_lock）
+
+        批量取 min(积压量, 批量上限)，且不超过 max_workers 余量；
+        至少补充 1 个线程。
+        """
+        batch = max(
+            1,
+            min(
+                queue_size - current_thread_count,
+                self.SCALE_UP_BATCH_LIMIT,
+                self.max_workers - current_thread_count,
+            ),
+        )
+        for _ in range(batch):
+            self._create_and_start_worker()
 
     def _create_and_start_worker(self) -> None:
         """

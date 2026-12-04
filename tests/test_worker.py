@@ -338,6 +338,47 @@ class TestWorkerManager:
         manager.send_shutdown_signals()
         manager.wait_for_threads_exit(5)
 
+    def test_scale_up_batch_under_burst(self, mock_logger, task_queue, worker_threads, threads_lock, running_event):
+        """测试突发积压成批扩容：单次检查补充多个线程，总量受 max_workers 封顶"""
+        execute_task_func = Mock()
+
+        manager = WorkerManager(
+            logger=mock_logger,
+            task_queue=task_queue,
+            worker_threads=worker_threads,
+            threads_lock=threads_lock,
+            running_event=running_event,
+            min_workers=1,
+            max_workers=8,
+            idle_timeout=60,
+            task_timeout=10.0,
+            execute_task_func=execute_task_func,
+        )
+
+        manager.start_initial_workers()
+        initial_count = len(manager.worker_threads)
+
+        # 固定 qsize 模拟深度积压（真实任务会被 Mock 执行瞬间消费掉，
+        # 固定读数以保证批量计算的断言不依赖时序）
+        task_queue.qsize = Mock(return_value=200)
+
+        manager.scale_up_workers_if_needed()
+        after_first = len(manager.worker_threads)
+        assert after_first == initial_count + WorkerManager.SCALE_UP_BATCH_LIMIT
+
+        # 第二次检查补足剩余线程
+        manager.scale_up_workers_if_needed()
+        assert len(manager.worker_threads) == 8
+
+        # 已达上限，不再新增
+        manager.scale_up_workers_if_needed()
+        assert len(manager.worker_threads) == 8
+
+        # 清理
+        running_event.clear()
+        manager.send_shutdown_signals()
+        manager.wait_for_threads_exit(5)
+
     def test_shutdown_and_wait(self, mock_logger, task_queue, worker_threads, threads_lock, running_event):
         """测试关闭和等待线程退出"""
         execute_task_func = Mock()
@@ -428,6 +469,26 @@ class TestAdaptiveWorkerManager:
 
         # 已达到最大线程数，不应扩容
         assert not manager.should_scale_up(current_workers=10, queue_size=150, cpu_usage=None)
+
+    def test_should_scale_up_backlog_overrides_cooldown(self):
+        """测试重度积压豁免扩容冷却期，轻度积压仍受冷却约束"""
+        manager = AdaptiveWorkerManager(
+            min_workers=2,
+            max_workers=10,
+            queue_threshold_high=100,
+            scale_up_cooldown=5.0,
+            use_cpu_monitoring=True,
+        )
+
+        # 重度积压触发首次扩容（记录 _last_scale_up）
+        assert manager.should_scale_up(current_workers=2, queue_size=150, cpu_usage=None)
+
+        # 冷却期内，但积压仍超过高阈值 → 豁免冷却，继续扩容
+        assert manager.should_scale_up(current_workers=3, queue_size=150, cpu_usage=None)
+
+        # 冷却期内，积压低于高阈值但高于线程数且 CPU 空闲
+        # → 若无冷却期本应扩容，冷却期在此生效
+        assert not manager.should_scale_up(current_workers=3, queue_size=50, cpu_usage=0.1)
 
     def test_should_scale_down(self):
         """测试缩容判断"""

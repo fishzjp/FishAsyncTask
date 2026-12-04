@@ -1225,7 +1225,7 @@ def test_adaptive_worker_manager_scale_down():
 
 
 def test_adaptive_worker_manager_cooldown():
-    """测试 AdaptiveWorkerManager 冷却期机制"""
+    """测试 AdaptiveWorkerManager 冷却期机制与重积压豁免"""
     from fish_async_task.worker import AdaptiveWorkerManager
 
     manager = AdaptiveWorkerManager(
@@ -1242,8 +1242,12 @@ def test_adaptive_worker_manager_cooldown():
     # 触发扩容
     assert manager.should_scale_up(5, 150) is True
 
-    # 冷却期内不应该再次扩容
-    assert manager.should_scale_up(5, 150) is False
+    # 重积压（超过高水位阈值）豁免冷却期：突发负载必须尽快扩容，
+    # 扩容速率由检查节拍与单次批量上限约束
+    assert manager.should_scale_up(5, 150) is True
+
+    # 轻度积压（低于高水位阈值）仍受冷却期约束
+    assert manager.should_scale_up(5, 50) is False
 
     # 触发缩容
     assert manager.should_scale_down(6, 0, 35) is True
@@ -1342,10 +1346,14 @@ def test_config_loader_adaptive_worker():
         assert config["queue_threshold_high"] == 200
 
     finally:
-        # 恢复原始环境变量
+        # 恢复原始环境变量（原本不存在的键必须删除：若残留本测试
+        # 设置的值，后续测试构造 WorkerManager 时会解析出被污染的
+        # 阈值，造成依赖测试顺序的偶发失败）
         for key, value in original_env.items():
             if value is not None:
                 os.environ[key] = value
+            elif key in os.environ:
+                del os.environ[key]
 
 
 def test_config_loader_invalid_adaptive_config():
@@ -1464,3 +1472,37 @@ def test_submit_full_rolls_back_pending_status():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+def test_scale_check_rearm_under_sustained_backlog():
+    """积压持续超过高水位时扩容检查自动续排
+
+    提交线程可能正阻塞在满队列的 put 上，到不了 submit_task 尾部的
+    调度点；扩容检查必须能自行续排，否则突发期间扩容停滞。
+    """
+    manager = TaskManager("scale-rearm")
+    try:
+        initial = len(manager.worker_manager.worker_threads)
+
+        # 固定 qsize 模拟持续深度积压（真实微任务很快执行完，
+        # 但读数恒为 200，续排条件一直成立）
+        queue_stub = manager.worker_manager.task_queue
+        original_qsize = queue_stub.qsize
+        queue_stub.qsize = lambda: 200
+
+        manager.submit_task(simple_task, 1, block=False)
+
+        # 检查节拍 100ms：0.6s 内应有多轮成批扩容（每批至多 4 个线程）；
+        # 目标按 max_workers 封顶（低核数环境下余量不足 8）
+        time.sleep(0.6)
+        count = len(manager.worker_manager.worker_threads)
+        target = min(initial + 8, manager.worker_manager.max_workers)
+        assert count >= target, (
+            f"持续积压下扩容检查未续排：线程数 {count}，仅从 {initial} 增加 "
+            f"{count - initial}（至少应为 {target}）"
+        )
+        assert count <= manager.worker_manager.max_workers
+
+        # 恢复真实 qsize，让续排链自然停止
+        queue_stub.qsize = original_qsize
+    finally:
+        manager.shutdown()

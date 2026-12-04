@@ -281,10 +281,15 @@ class TaskManager:
             减少锁竞争，提高高并发场景下的性能。
 
             内部异常会被捕获并记录日志，不会传播到外部。
-            无论执行是否成功，都会在finally块中重置调度标志。
+            无论执行是否成功，都会在finally块中处理调度标志：
+            积压仍超过高水位时自动续排下一次检查（此时提交线程可能
+            正阻塞在满队列的 put 上，到不了 submit_task 尾部的调度点，
+            不续排则突发期间扩容停滞）；否则重置调度标志。
             """
+            check_ok = False
             try:
                 self.worker_manager.scale_up_workers_if_needed()
+                check_ok = True
             except (IOError, OSError, ConnectionError) as e:
                 # I/O 相关异常，记录警告
                 self.logger.warning(f"扩缩容检查遇到 I/O 异常 [{type(e).__name__}]: {e}")
@@ -298,8 +303,29 @@ class TaskManager:
                 # 其他未预期的异常
                 self.logger.error(f"扩缩容检查失败 [{type(e).__name__}]: {e}", exc_info=True)
             finally:
+                reschedule = False
+                # 仅在检查本身成功时续排，避免检查异常时形成每 100ms
+                # 一次的失败循环；续排条件复用扩容高水位阈值
+                if check_ok:
+                    try:
+                        if (
+                            self._running_event.is_set()
+                            and self.worker_manager.task_queue.qsize()
+                            > self.worker_manager.queue_threshold_high
+                        ):
+                            reschedule = True
+                    except Exception:
+                        reschedule = False
+
                 with self._scale_lock:
-                    self._scale_scheduled = False
+                    if reschedule:
+                        timer = threading.Timer(self._scale_check_interval, delayed_scale_check)
+                        timer.daemon = True
+                        self._timers.append(timer)
+                        timer.start()
+                        # _scale_scheduled 保持 True：新的检查已在排队
+                    else:
+                        self._scale_scheduled = False
 
         scale_timer = threading.Timer(self._scale_check_interval, delayed_scale_check)
         scale_timer.daemon = True
