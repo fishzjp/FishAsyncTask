@@ -42,6 +42,7 @@ class TaskExecutor:
         task_timeout_getter: Callable[[], Optional[float]],
         update_status_func: Callable[..., None],
         exception_registry: Optional[Any] = None,
+        pending_cancel_registry: Optional[Any] = None,
         batch_size: Optional[int] = None,
         batch_flush_interval: Optional[float] = None,
     ):
@@ -54,6 +55,8 @@ class TaskExecutor:
             update_status_func: 状态更新函数
             exception_registry: 原始异常注册表（可选，用于保留失败任务的
                 原始异常对象，供 get_task_result 重抛）
+            pending_cancel_registry: 待命任务取消注册表（可选，用于
+                cancel_task 写墓碑、出队侧原子认领丢弃）
             batch_size: 批量更新大小（可选，默认使用类常量）
             batch_flush_interval: 批量刷新间隔（秒）（可选，默认使用类常量）
         """
@@ -61,6 +64,7 @@ class TaskExecutor:
         self._get_task_timeout = task_timeout_getter
         self._update_status = update_status_func
         self._exception_registry = exception_registry
+        self._pending_cancel_registry = pending_cancel_registry
 
         # 批量状态更新配置
         self._batch_size = batch_size if batch_size is not None else self.BATCH_SIZE
@@ -207,6 +211,15 @@ class TaskExecutor:
             task: 任务元组，包含(task_id, func, args, kwargs)
         """
         task_id, func, args, kwargs = task
+
+        # 出队侧取消检查（原子认领）：任务在待命期间被 cancel_task 取消，
+        # 命中墓碑 → 直接丢弃（状态已在取消时写为 cancelled；worker 侧
+        # task_done 计数不受影响，与正常消费一致）
+        if self._pending_cancel_registry is not None:
+            if self._pending_cancel_registry.claim(task_id):
+                self.logger.debug("任务 %s 已取消，出队后丢弃", task_id)
+                return
+
         start_time = time.time()
 
         try:
@@ -244,6 +257,8 @@ class TaskExecutor:
             error_type = type(e).__name__
             self.logger.error(f"任务 {task_id} 执行失败 [{error_type}]: {e}", exc_info=True)
         finally:
+            if self._pending_cancel_registry is not None:
+                self._pending_cancel_registry.release(task_id)
             self._check_and_flush_batch()
 
     def _execute_with_timeout(
