@@ -377,6 +377,13 @@ class TaskManager:
 
         task_id = str(uuid.uuid4())
 
+        # 先写 pending 状态，再入队：保证 pending → running → completed 的
+        # 写入顺序。若先入队后写状态，微任务可能在提交线程写入 pending 前
+        # 已被工作线程执行完毕，其 completed 更新反而先落地，迟到的 pending
+        # 会覆盖 completed，任务将永久停留在 pending（高并发微任务压测下
+        # 实测约 1/2000 概率触发）。
+        self.status_manager.update_task_status(task_id, "pending", submit_time=time.time())
+
         try:
             self.task_queue.put_task(
                 (task_id, func, args, kwargs),
@@ -385,12 +392,12 @@ class TaskManager:
                 timeout=timeout,
             )
         except queue.Full:
+            # 入队失败必须回滚状态（含批量缓冲区中的 pending），
+            # 否则延迟刷新会留下一条永远不达终态的幽灵记录
+            self.status_manager.discard_task_status(task_id)
             error_msg = f"任务队列已满，无法提交任务 {task_id}"
             self.logger.error(error_msg)
             raise TaskQueueFullError(error_msg)
-
-        # 更新任务状态为pending
-        self.status_manager.update_task_status(task_id, "pending", submit_time=time.time())
 
         # 调度延迟的扩缩容检查，避免每次提交都触发检查
         self._schedule_scale_check()
