@@ -210,9 +210,6 @@ task_manager.submit_task(low_priority_task, priority=10)
 - 🚀 高级功能（优先级队列、任务依赖、性能监控等）
 - ❓ 常见问题解答
 
-技术方案文档：
-- 🔧 [Rust 重构技术方案](docs/plans/2026-03-03-rust-refactor-design.md)
-
 ## 使用场景
 
 - 📦 **后台任务处理**：异步处理耗时操作，不阻塞主流程

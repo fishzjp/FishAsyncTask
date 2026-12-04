@@ -31,7 +31,8 @@ class ReadWriteLock:
     - 需要防止写饥饿的场景
     - 需要防止死锁的场景（使用超时）
 
-    示例：
+    示例::
+
         lock = ReadWriteLock()
 
         # 读操作
@@ -803,7 +804,8 @@ class BatchedStatusUpdater:
     - 高并发写入场景，减少状态更新的锁竞争
     - 需要批量处理大量状态更新的场景
 
-    示例：
+    示例::
+
         def update_func(task_id, status, **kwargs):
             # 实际的更新逻辑
             pass
@@ -832,7 +834,7 @@ class BatchedStatusUpdater:
         初始化批量状态更新器
 
         Args:
-            update_func: 实际的状态更新函数，接收 task_id, status, **kwargs
+            update_func: 实际的状态更新函数，接收 task_id, status, ``**kwargs``
             batch_size: 批量大小，达到此数量时立即刷新
             flush_interval: 刷新间隔（秒），达到此时间间隔时刷新
         """

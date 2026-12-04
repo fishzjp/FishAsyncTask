@@ -7,16 +7,16 @@ Sphinx 配置文件
 import os
 import sys
 
-# 项目路径
-sys.path.insert(0, os.path.abspath("../../"))
+# 项目路径（指向仓库根目录，确保 autodoc 使用仓库源码而非 site-packages）
+sys.path.insert(0, os.path.abspath("../../.."))
 
 # -- 项目信息 -----------------------------------------------------------
 
 project = "FishAsyncTask"
 copyright = "2026, fishzjp"
 author = "fishzjp"
-version = "0.3.0"
-release = "0.3.0"
+version = "0.3.1"
+release = "0.3.1"
 
 # -- 扩展配置 -----------------------------------------------------------
 
@@ -86,14 +86,13 @@ html_theme_options = {
     "source_repository": "https://github.com/fishzjp/FishAsyncTask",
     "source_branch": "main",
     "source_directory": "docs/sphinx/source/",
-    "edit_url": "https://github.com/fishzjp/FishAsyncTask/edit/main/docs/sphinx/source/",
 }
 
 # 模板路径
 templates_path = ["../_templates"]
 
 # 静态文件路径
-html_static_path = ["../_static"]
+html_static_path = []
 
 # CSS 文件
 html_css_files = []

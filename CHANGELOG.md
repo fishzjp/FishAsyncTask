@@ -25,11 +25,17 @@
 - 修复纯 Python 优先级队列 `put/get` 阻塞与超时语义错误
 - 修复 Rust 优先级队列适配器 `_tasks` 字典只增不减的内存泄漏
 - 队列空/满异常统一为标准库 `queue.Empty` / `queue.Full`
+- 修复 `check_cancelled_periodically` 无限循环阻塞调用线程的问题，
+  现在立即返回检查结果，节流逻辑交由调用方控制
+- 新增 `CancellationManager.get_task(task_id)` 访问器，
+  可按任务 ID 取回已注册的 `CancellableTask` 对象
 
 ### 文档
 - 修正 README 性能表述与自家基线数据不符的问题（"2-4x" → 实测 1.08-2.16x）
 - 澄清内存对比的测量口径：tracemalloc 只统计 Python 堆，
   不能得出"~100% 节省"的结论
+- 移除仓库中的内部开发方案文档（`docs/plans/`），
+  开发过程文档不再随开源仓库分发，并加入 `.gitignore` 防止误提交
 
 ## [0.3.1] - 2026-03-05
 

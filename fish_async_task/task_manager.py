@@ -61,10 +61,10 @@ class TaskManager:
 
         使用场景：
         - 默认情况下，使用 "default" 作为 instance_key，所有调用返回同一个实例
-        - 如果需要多个独立的任务管理器实例（例如：不同业务模块使用不同的管理器），
-          可以使用不同的 instance_key，每个 key 对应一个独立的单例实例
+        - 如果需要多个独立的任务管理器实例（例如：不同业务模块使用不同的管理器），可以使用不同的 instance_key，每个 key 对应一个独立的单例实例
 
-        示例：
+        示例::
+
             # 获取默认实例
             manager1 = TaskManager()
             manager2 = TaskManager()  # manager1 和 manager2 是同一个实例
@@ -414,7 +414,8 @@ class TaskManager:
                 - end_time: 结束时间（Unix时间戳，可选）
                 - result: 任务执行结果（仅当status为"completed"时存在）
                 - error: 错误信息（仅当status为"failed"时存在）
-            如果任务不存在或已被清理，则返回None
+
+            如果任务不存在或已被清理，则返回 None
 
         Example:
             >>> task_id = manager.submit_task(my_task, "task1")
