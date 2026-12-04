@@ -143,7 +143,7 @@ class PebbleBackend:
     """pebble 后端。"""
 
     def __init__(self, workers: int, key: str) -> None:
-        self.pool = ThreadPool(workers=workers)
+        self.pool = ThreadPool(max_workers=workers)
         self._futures: list = []
 
     def clear(self) -> None:
@@ -262,9 +262,10 @@ def main() -> int:
             def run_once(n: int):
                 """按场景分发一次测量（延迟场景返回样本列表，其余返回速率）。"""
                 if "延迟" in scenario_name:
-                    return runner(backend, backend_name, n)
+                    return runner(backend, lib_name, n)
                 return runner(backend, n)
 
+            print(f"[进度] {scenario_name} / {lib_name}", flush=True)
             try:
                 run_once(50)  # warmup，不记录
                 vals = [run_once(n_latency if "延迟" in scenario_name
