@@ -9,7 +9,7 @@ import queue
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
 from ..types import TaskStatus, TaskTuple
 
@@ -41,6 +41,7 @@ class TaskExecutor:
         logger: logging.Logger,
         task_timeout_getter: Callable[[], Optional[float]],
         update_status_func: Callable[..., None],
+        exception_registry: Optional[Any] = None,
         batch_size: Optional[int] = None,
         batch_flush_interval: Optional[float] = None,
     ):
@@ -51,12 +52,15 @@ class TaskExecutor:
             logger: 日志记录器
             task_timeout_getter: 获取任务超时时间的函数（支持动态获取）
             update_status_func: 状态更新函数
+            exception_registry: 原始异常注册表（可选，用于保留失败任务的
+                原始异常对象，供 get_task_result 重抛）
             batch_size: 批量更新大小（可选，默认使用类常量）
             batch_flush_interval: 批量刷新间隔（秒）（可选，默认使用类常量）
         """
         self.logger = logger
         self._get_task_timeout = task_timeout_getter
         self._update_status = update_status_func
+        self._exception_registry = exception_registry
 
         # 批量状态更新配置
         self._batch_size = batch_size if batch_size is not None else self.BATCH_SIZE
@@ -181,10 +185,18 @@ class TaskExecutor:
         with self._batch_lock:
             return len(self._batch_updates)
 
-    def _record_task_failure(self, task_id: str, start_time: float, error: str) -> None:
-        """记录任务失败状态"""
+    def _record_task_failure(
+        self, task_id: str, start_time: float, error: Union[str, BaseException]
+    ) -> None:
+        """记录任务失败状态；异常对象同时存入原始异常注册表"""
+        if isinstance(error, BaseException):
+            if self._exception_registry is not None:
+                self._exception_registry.put(task_id, error)
+            status_error: str = str(error)
+        else:
+            status_error = error
         self._queue_status_update(
-            task_id, "failed", start_time=start_time, end_time=time.time(), error=error
+            task_id, "failed", start_time=start_time, end_time=time.time(), error=status_error
         )
 
     def execute_task(self, task: TaskTuple) -> None:
@@ -217,18 +229,18 @@ class TaskExecutor:
         except SystemExit:
             raise
         except TimeoutError as e:
-            self._record_task_failure(task_id, start_time, str(e))
+            self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 执行超时: {e}")
         except (IOError, OSError, ConnectionError) as e:
-            self._record_task_failure(task_id, start_time, str(e))
+            self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 遇到 I/O 异常 [{type(e).__name__}]: {e}")
         except (MemoryError, ResourceWarning) as e:
-            self._record_task_failure(task_id, start_time, str(e))
+            self._record_task_failure(task_id, start_time, e)
             self.logger.error(
                 f"任务 {task_id} 遇到资源异常 [{type(e).__name__}]: {e}", exc_info=True
             )
         except Exception as e:
-            self._record_task_failure(task_id, start_time, str(e))
+            self._record_task_failure(task_id, start_time, e)
             error_type = type(e).__name__
             self.logger.error(f"任务 {task_id} 执行失败 [{error_type}]: {e}", exc_info=True)
         finally:

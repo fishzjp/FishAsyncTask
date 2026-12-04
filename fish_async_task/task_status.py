@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .types import TaskStatus, TaskStatusDict
@@ -1006,6 +1006,94 @@ class BatchedStatusUpdater:
         return self.force_flush()
 
 
+class ExceptionRegistry:
+    """
+    失败任务原始异常注册表
+
+    保留失败任务的异常对象，使 get_task_result 能重抛原始异常
+    （类型与消息保真，对齐 concurrent.futures.Future.result() 语义）。
+
+    内存安全说明：
+    - 存入前剥离异常的 __traceback__：异常对象默认持有 traceback，
+      其帧链会引用任务函数的全部局部变量，死任务因此常驻内存
+    - 容量上限默认与任务状态上限一致，超限按插入顺序丢弃最旧条目
+    - 注册表条目被清理后（clear_task_status 或容量淘汰），
+      get_task_result 回退为 RuntimeError 行为（与历史版本一致）
+
+    线程安全说明：
+    - 内部使用锁保护，put/peek/pop/clear 可并发调用
+    """
+
+    DEFAULT_MAX_CAPACITY = 10000  # 默认容量上限（与任务状态上限同量级）
+
+    def __init__(self, max_capacity: Optional[int] = None):
+        self._max_capacity = (
+            max_capacity if max_capacity is not None and max_capacity > 0 else self.DEFAULT_MAX_CAPACITY
+        )
+        self._exceptions: "OrderedDict[str, BaseException]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def put(self, task_id: str, exc: BaseException) -> None:
+        """
+        记录任务异常
+
+        存入前剥离 traceback，防止异常对象携带的帧引用链
+        将已结束任务的所有局部变量钉在内存中。
+
+        Args:
+            task_id: 任务ID
+            exc: 任务执行抛出的异常对象
+        """
+        exc.__traceback__ = None
+        with self._lock:
+            self._exceptions[task_id] = exc
+            self._exceptions.move_to_end(task_id)
+            while len(self._exceptions) > self._max_capacity:
+                self._exceptions.popitem(last=False)
+
+    def peek(self, task_id: str) -> Optional[BaseException]:
+        """
+        查看任务异常（不移除）
+
+        使用 peek 而非 pop：get_task_result 可被并发/重复调用，
+        每次都应稳定地重抛同一异常，直到条目被显式清理。
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            Optional[BaseException]: 任务异常；无记录时返回 None
+        """
+        with self._lock:
+            return self._exceptions.get(task_id)
+
+    def pop(self, task_id: str) -> Optional[BaseException]:
+        """
+        取出并移除任务异常
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            Optional[BaseException]: 任务异常；无记录时返回 None
+        """
+        with self._lock:
+            return self._exceptions.pop(task_id, None)
+
+    def clear(self, task_id: Optional[str] = None) -> None:
+        """
+        清除指定任务异常或清空全部
+
+        Args:
+            task_id: 要清除的任务ID。如果为None，则清空全部。
+        """
+        with self._lock:
+            if task_id:
+                self._exceptions.pop(task_id, None)
+            else:
+                self._exceptions.clear()
+
+
 class TaskStatusManager:
     """
     任务状态管理器
@@ -1077,6 +1165,9 @@ class TaskStatusManager:
         from ._adapters import get_sharded_status_store
 
         self.sharded_status = get_sharded_status_store(shard_count, task_status_ttl)
+
+        # 原始异常注册表（容量与状态上限一致，避免与状态清理行为脱节）
+        self.exception_registry = ExceptionRegistry(max_capacity=max_task_status_count)
 
         # 批量更新配置
         self._batch_size = batch_size if batch_size is not None else self.DEFAULT_BATCH_SIZE
@@ -1274,9 +1365,11 @@ class TaskStatusManager:
             task_id: 要清除的任务ID。如果为None，则清除所有任务状态。
         """
         if task_id:
+            self.exception_registry.clear(task_id)
             self.sharded_status.remove_status(task_id)
             self.logger.info(f"已清除任务状态: {task_id}")
         else:
+            self.exception_registry.clear()
             count = self.sharded_status.get_total_count()
             self.sharded_status.clear_all()
             self.logger.info(f"已清除所有任务状态记录（共 {count} 条）")

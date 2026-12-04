@@ -48,11 +48,12 @@ class TestGetTaskResult:
         finally:
             manager.shutdown()
 
-    def test_raises_runtime_error_on_failed(self):
+    def test_reraises_original_exception_on_failed(self):
         manager = TaskManager()
         try:
             task_id = manager.submit_task(failing_task)
-            with pytest.raises(RuntimeError, match="任务执行失败"):
+            # 失败时重抛任务函数的原始异常（类型保真），不再统一包装 RuntimeError
+            with pytest.raises(ValueError, match="任务执行失败"):
                 manager.get_task_result(task_id, timeout=10)
         finally:
             manager.shutdown()
