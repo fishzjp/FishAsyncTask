@@ -27,14 +27,15 @@ jobs:
     - name: Create venv
       run: |
         # uv 自带解释器供给，不依赖 runner 镜像的系统 Python（3.9 在 ubuntu-26.04 已无 setup-python 构建）
-        uv venv --python ${{ matrix.python-version }}
+        # --clear：防止残留 .venv 导致 uv venv 拒绝创建
+        uv venv --python ${{ matrix.python-version }} --clear
 
     - name: Install maturin and dependencies
       run: |
         source .venv/bin/activate
-        pip install --upgrade pip
-        pip install maturin[patchelf]
-        pip install -e ".[dev,performance]"
+        # uv pip 确定性写入当前 venv；裸 pip 会回退到 runner 系统 Python（uv venv 默认不装 pip）
+        uv pip install maturin[patchelf]
+        uv pip install -e ".[dev,performance]"
 
     - name: Build Rust extension
       run: |

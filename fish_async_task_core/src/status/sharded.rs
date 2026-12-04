@@ -546,12 +546,10 @@ impl PyShardedTaskStatus {
         let mut cleaned = 0;
 
         // 遍历所有分片，清理最旧的任务
-        for shard_idx in 0..self.shard_count {
+        for shard in &self.shards {
             if cleaned >= cleanup_count {
                 break;
             }
-
-            let shard = &self.shards[shard_idx];
 
             // 收集所有任务并按 submit_time/end_time 排序
             let mut tasks_with_time: Vec<(f64, String)> = shard

@@ -44,7 +44,8 @@ jobs:
       shell: bash
       run: |
         # uv 自带解释器供给，不依赖 runner 镜像的系统 Python（3.9 在 ubuntu-26.04 已无 setup-python 构建）
-        uv venv --python ${{ matrix.python }}
+        # --clear：防止残留 .venv 导致 uv venv 拒绝创建
+        uv venv --python ${{ matrix.python }} --clear
 
     - name: Install dependencies
       shell: bash
@@ -54,14 +55,14 @@ jobs:
         else
           source .venv/bin/activate
         fi
-        python -m pip install --upgrade pip
+        # uv pip 确定性写入当前 venv；裸 pip/python -m pip 会命中 runner 系统 Python（uv venv 默认不装 pip）
         # patchelf 只在 Linux 上需要
         if [ "$RUNNER_OS" == "Linux" ]; then
-          pip install maturin[patchelf]
+          uv pip install maturin[patchelf]
         else
-          pip install maturin
+          uv pip install maturin
         fi
-        pip install -e .
+        uv pip install -e .
 
     - name: Build Rust extension
       shell: bash

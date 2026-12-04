@@ -55,7 +55,8 @@ jobs:
 
     - name: Create virtual environment
       run: |
-        uv venv --python ${{ matrix.python-version }}
+        # --clear：actions/cache 恢复的旧 .venv 会让 uv venv 拒绝创建（已存在报错）
+        uv venv --python ${{ matrix.python-version }} --clear
 
     - name: Install Maturin and dependencies
       shell: bash
@@ -66,13 +67,14 @@ jobs:
         else
           source .venv/bin/activate
         fi
+        # uv pip 确定性写入当前 venv；裸 pip 会回退到 runner 系统 Python（uv venv 默认不装 pip）
         # patchelf 只在 Linux 上需要
         if [ "$RUNNER_OS" == "Linux" ]; then
-          pip install maturin[patchelf]
+          uv pip install maturin[patchelf]
         else
-          pip install maturin
+          uv pip install maturin
         fi
-        pip install -e ".[dev,performance]"
+        uv pip install -e ".[dev,performance]"
 
     - name: Build Rust extension
       shell: bash
