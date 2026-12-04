@@ -1,7 +1,8 @@
 """
 异步任务管理器
 
-一个纯Python实现的异步任务管理器，支持线程池和动态伸缩。
+进程内异步任务管理器：Python 编排 + Rust 核心，
+线程池动态伸缩、优先级调度、低往返延迟。
 """
 
 from .task_manager import TaskManager, TaskQueueFullError
