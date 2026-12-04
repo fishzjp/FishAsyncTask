@@ -96,7 +96,7 @@ class TestCleanupThreadManager:
         manager = CleanupThreadManager(
             logger=logger,
             running_event=running_event,
-            cleanup_interval=100,
+            cleanup_interval=0.05,  # 短间隔，让等待快速完整走完
             cleanup_func=cleanup_func,
         )
 
@@ -428,8 +428,11 @@ class TestCleanupThreadManager:
 
         manager.start()
 
-        # 等待多次清理
-        time.sleep(0.35)
+        # 等待至少 2 次清理（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）
+        deadline = time.monotonic() + 5.0
+        while call_count["count"] < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 

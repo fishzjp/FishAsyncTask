@@ -20,9 +20,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
-import dramatiq
 import psutil
 import pytest
+
+# dramatiq 是可选依赖（仅 benchmark 用途），未安装时跳过整个模块
+dramatiq = pytest.importorskip("dramatiq")
 
 # 导入 FishAsyncTask 相关模块
 from fish_async_task.task_manager import TaskManager as FishTaskManager
