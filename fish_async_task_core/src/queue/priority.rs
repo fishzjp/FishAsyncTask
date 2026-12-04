@@ -88,7 +88,7 @@ impl PyPriorityTaskQueue {
         block: bool,
         timeout: Option<f64>,
     ) -> PyResult<bool> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut state = self.sync.state.lock();
 
             if self.maxsize > 0 {
@@ -135,7 +135,7 @@ impl PyPriorityTaskQueue {
     ///     Some(task_id) 表示获取成功；None 表示队列空（非阻塞或等待超时）
     #[pyo3(signature = (block=true, timeout=None))]
     fn get(&self, py: Python, block: bool, timeout: Option<f64>) -> PyResult<Option<String>> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut state = self.sync.state.lock();
 
             if block {
@@ -232,7 +232,7 @@ impl PyPriorityTaskQueue {
     /// Returns:
     ///     成功添加的数量（队列满时提前停止，不阻塞）
     fn put_batch(&self, py: Python, items: Vec<(i32, String, f64)>) -> PyResult<usize> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut state = self.sync.state.lock();
             let mut count = 0;
 
@@ -268,7 +268,7 @@ impl PyPriorityTaskQueue {
     ///     获取的任务ID列表（按优先级排序）
     #[pyo3(signature = (max_count=None))]
     fn get_batch(&self, py: Python, max_count: Option<usize>) -> PyResult<Vec<String>> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut state = self.sync.state.lock();
             let mut result = Vec::new();
             let limit = max_count.unwrap_or(usize::MAX);

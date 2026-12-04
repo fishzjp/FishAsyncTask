@@ -33,7 +33,7 @@ impl PyTaskStatusStore {
     }
 
     /// 获取任务状态
-    fn get(&self, py: Python, task_id: &str) -> PyResult<PyObject> {
+    fn get(&self, py: Python, task_id: &str) -> PyResult<Py<PyAny>> {
         debug!("PyTaskStatusStore::get: task_id={}", task_id);
 
         if let Some(status) = self.store.get(task_id) {
@@ -71,7 +71,7 @@ impl PyTaskStatusStore {
     fn update(&self, _py: Python, task_id: &str, status: &Bound<'_, PyDict>) -> PyResult<()> {
         debug!("PyTaskStatusStore::update: task_id={}", task_id);
 
-        let task_status = TaskStatusDict::extract_bound(status)?;
+        let task_status = status.as_any().extract::<TaskStatusDict>()?;
 
         // 记录状态变化
         if let Some(ref s) = task_status.status {
@@ -113,7 +113,7 @@ impl PyTaskStatusStore {
     /// 批量获取任务状态
     ///
     /// 新增的批量 API，减少跨语言调用次数
-    fn batch_get(&self, py: Python, task_ids: Vec<String>) -> PyResult<PyObject> {
+    fn batch_get(&self, py: Python, task_ids: Vec<String>) -> PyResult<Py<PyAny>> {
         debug!("PyTaskStatusStore::batch_get: count={}", task_ids.len());
 
         let result = PyDict::new(py);
@@ -158,8 +158,8 @@ impl PyTaskStatusStore {
         let mut count = 0;
         for (key, value) in updates.iter() {
             if let Ok(task_id) = key.extract::<String>() {
-                if let Ok(dict) = value.downcast::<PyDict>() {
-                    if let Ok(task_status) = TaskStatusDict::extract_bound(dict) {
+                if let Ok(dict) = value.cast::<PyDict>() {
+                    if let Ok(task_status) = dict.as_any().extract::<TaskStatusDict>() {
                         self.store.insert(task_id, task_status);
                         count += 1;
                     }

@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 
 /// 任务状态枚举
 #[derive(Debug, Clone, PartialEq)]
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, skip_from_py_object)]
 pub enum TaskStatus {
     Pending,
     Running,
@@ -42,7 +42,7 @@ impl TaskStatus {
 /// 对应 Python 的 TaskStatusDict TypedDict
 ///
 /// 优化说明：
-/// - 保留 PyObject 用于 result 字段
+/// - 保留 Py<PyAny> 用于 result 字段
 /// - 添加批量 API 减少跨语言调用
 /// - 添加日志记录
 #[derive(Debug, FromPyObject)]
@@ -51,12 +51,12 @@ pub struct TaskStatusDict {
     pub submit_time: Option<f64>,
     pub start_time: Option<f64>,
     pub end_time: Option<f64>,
-    pub result: Option<PyObject>,
+    pub result: Option<Py<PyAny>>,
     pub error: Option<String>,
     pub worker_id: Option<String>,
 }
 
-// PyO3 0.23 中 Py<T> 不实现 Clone，需通过 clone_ref 在 GIL 下递增引用计数
+// PyO3 0.29 中 Py<T> 不实现 Clone（克隆需要 Python token），需通过 clone_ref 在 attach 下递增引用计数
 impl Clone for TaskStatusDict {
     fn clone(&self) -> Self {
         Self {
@@ -67,7 +67,7 @@ impl Clone for TaskStatusDict {
             result: self
                 .result
                 .as_ref()
-                .map(|py_obj| Python::with_gil(|py| py_obj.clone_ref(py))),
+                .map(|py_obj| Python::attach(|py| py_obj.clone_ref(py))),
             error: self.error.clone(),
             worker_id: self.worker_id.clone(),
         }
@@ -76,9 +76,9 @@ impl Clone for TaskStatusDict {
 
 /// 优先级任务
 ///
-/// 用于优先级队列的任务包装（不存储 PyObject，避免 Clone 问题）
+/// 用于优先级队列的任务包装（不存储 Py<PyAny>，保持可低成本 Clone）
 #[derive(Debug, Clone)]
-#[pyclass]
+#[pyclass(skip_from_py_object)]
 pub struct PrioritizedTask {
     pub priority: i32,
     pub task_id: String,
