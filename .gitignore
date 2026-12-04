@@ -68,6 +68,9 @@ Thumbs.db
 docs/PERFORMANCE_COMPARISON_REPORT.md
 benchmark_report.json
 
+# Internal development documents (not part of the open-source distribution)
+docs/plans/
+
 # Rust
 fish_async_task_core/target/
 **/target/

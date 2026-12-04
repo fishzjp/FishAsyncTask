@@ -12,49 +12,59 @@
 .. code-block:: python
 
     # 推荐
-    with TaskManager(min_workers=4) as manager:
+    with TaskManager() as manager:
         task_id = manager.submit_task(some_task)
         result = manager.get_task_result(task_id)
-    # 自动清理资源
+    # 退出 with 块时自动调用 shutdown()
 
     # 不推荐
-    manager = TaskManager(min_workers=4)
+    manager = TaskManager()
     task_id = manager.submit_task(some_task)
-    # 如果忘记调用 shutdown()，资源可能泄漏
+    # 如果忘记调用 shutdown()，工作线程不会退出
 
-合理设置工作线程数
-~~~~~~~~~~~~~~~~~~
+.. note::
 
-.. code-block:: python
+    TaskManager 是按 ``instance_key`` 区分的单例。
+    退出 ``with`` 块会关闭该实例；不同业务模块请使用不同的
+    ``instance_key`` （详见 :doc:`quickstart`）。
 
-    import os
+理解线程伸缩策略
+~~~~~~~~~~~~~~~~
 
-    # 根据 CPU 核心数设置
-    cpu_count = os.cpu_count()
+TaskManager 的工作线程数是自动管理的，无法手动指定：
 
-    # I/O 密集型任务：可以设置更多线程
-    io_manager = TaskManager(
-        min_workers=cpu_count * 2,
-        max_workers=cpu_count * 4,
-    )
+* 空闲时保持最少 1 个工作线程
+* 负载升高时自动扩容，上限为 ``max(4, CPU 核心数 × 4)``
+* 空闲线程超过 60 秒后自动回收
 
-    # CPU 密集型任务：线程数不宜过多
-    cpu_manager = TaskManager(
-        min_workers=cpu_count,
-        max_workers=cpu_count,
-    )
-
-队列大小设置
-~~~~~~~~~~~~
+如果提交遇到队列满（``queue.Full``），说明生产速度超过了消费能力，
+优先考虑增加消费者并发（多个任务在 ``get_task_result`` 处汇合是自然的做法），
+或使用阻塞提交平滑生产速度：
 
 .. code-block:: python
 
-    # 根据任务特性和内存限制设置队列大小
-    manager = TaskManager(
-        queue_size=1000,  # 适中的队列大小
-        # 队列过大会占用过多内存
-        # 队列过小会导致任务提交阻塞
+    # 队列满时最多等待 10 秒，而不是立即失败
+    task_id = manager.submit_task(
+        process_item,
+        item,
+        block=True,
+        timeout=10,
     )
+
+超时与失败处理
+~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+    try:
+        result = manager.get_task_result(task_id, timeout=30)
+    except TimeoutError:
+        print("任务超时，可稍后用 get_task_status 继续查询")
+    except RuntimeError as e:
+        print(f"任务执行失败: {e}")
+
+任务状态的默认保留时间为 1 小时（可用环境变量 ``TASK_STATUS_TTL`` 调整），
+长时间运行的服务如果依赖状态查询，请确认 TTL 覆盖查询窗口。
 
 任务设计
 --------
@@ -227,14 +237,26 @@
 定期清理
 ~~~~~~~~
 
+任务状态会被自动清理（默认每 5 分钟运行一次清理线程），
+无需手动干预。清理策略通过环境变量调整：
+
+.. code-block:: bash
+
+    # 已完成/失败任务状态的保留时间（秒），默认 3600
+    export TASK_STATUS_TTL=3600
+
+    # 最多保留的任务状态条数，默认 10000
+    export MAX_TASK_STATUS_COUNT=10000
+
+    # 清理线程执行间隔（秒），默认 300
+    export TASK_CLEANUP_INTERVAL=300
+
+需要立即释放某条状态时也可以手动清除：
+
 .. code-block:: python
 
-    # 启用定期清理过期的任务状态
-    manager = TaskManager(
-        task_status_ttl=3600,         # 1小时后清理
-        max_task_status_count=10000,  # 最多保留 10000 条
-        cleanup_interval=300,         # 每 5 分钟清理一次
-    )
+    manager.clear_task_status(task_id)   # 清除单条
+    manager.clear_task_status()          # 清除全部（不影响正在执行的任务）
 
 测试
 ----
@@ -265,30 +287,31 @@
 生产环境配置
 ~~~~~~~~~~~~
 
+TaskManager 的线程数与队列长度由内部自动管理，生产环境主要调整
+环境变量与使用方式：
+
+.. code-block:: bash
+
+    # 状态管理：按业务查询窗口保留状态
+    export TASK_STATUS_TTL=7200           # 2 小时
+    export MAX_TASK_STATUS_COUNT=50000    # 最多保留 5 万条
+    export TASK_CLEANUP_INTERVAL=600      # 10 分钟清理一次
+
+    # 任务超时：防止单个任务长期占用工作线程（按需启用）
+    export TASK_TIMEOUT=300
+
 .. code-block:: python
 
-    # 生产环境推荐配置
-    PROD_MANAGER = TaskManager(
-        # 工作线程配置
-        min_workers=max(4, os.cpu_count()),
-        max_workers=os.cpu_count() * 4,
-
-        # 队列配置
-        queue_size=1000,
-
-        # 超时配置
-        idle_timeout=300,      # 5 分钟空闲超时
-        task_timeout=None,     # 不设置任务超时（根据业务需求）
-
-        # 状态管理
-        task_status_ttl=7200,           # 2 小时
-        max_task_status_count=50000,    # 最多保留 5 万条
-        cleanup_interval=600,           # 10 分钟清理一次
-
-        # 日志配置
-        enable_logging=True,
-        log_level=logging.INFO,
+    # 提交侧使用阻塞模式 + 超时，避免队列满时无界堆积或立即失败
+    task_id = manager.submit_task(
+        process_item,
+        item,
+        block=True,
+        timeout=10,
     )
+
+    # 结果侧设置超时，避免调用方永久挂起
+    result = manager.get_task_result(task_id, timeout=30)
 
 多进程部署
 ~~~~~~~~~~

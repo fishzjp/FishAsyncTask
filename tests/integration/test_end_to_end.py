@@ -172,10 +172,10 @@ class TestEndToEndWorkflow:
             task_id = f"task-{i}"
             task_store.update_status(task_id, {"status": "pending", "submit_time": time.time()})
 
-        # 检查是否需要扩展
+        # 检查是否需要扩展（显式注入 cpu_usage，避免依赖宿主机实时负载）
         queue_size = task_store.get_task_count()
         should_scale, reason = scaling_manager.should_scale_up(
-            current_workers=current_workers, queue_size=queue_size
+            current_workers=current_workers, queue_size=queue_size, cpu_usage=0.0
         )
 
         # 队列大小为 100，超过阈值 20，应该扩展
@@ -225,10 +225,10 @@ class TestEndToEndWorkflow:
 
         batch_updater.flush()
 
-        # 3. 检查扩展决策
+        # 3. 检查扩展决策（显式注入 cpu_usage，避免依赖宿主机实时负载）
         queue_size = num_tasks
         should_scale, _ = scaling_manager.should_scale_up(
-            current_workers=current_workers, queue_size=queue_size
+            current_workers=current_workers, queue_size=queue_size, cpu_usage=0.0
         )
 
         assert should_scale is True

@@ -31,7 +31,8 @@ class ReadWriteLock:
     - 需要防止写饥饿的场景
     - 需要防止死锁的场景（使用超时）
 
-    示例：
+    示例::
+
         lock = ReadWriteLock()
 
         # 读操作
@@ -55,7 +56,7 @@ class ReadWriteLock:
     # 默认超时时间（秒）
     DEFAULT_TIMEOUT = 30.0
 
-    def __init__(self):
+    def __init__(self) -> None:
         """初始化读写锁"""
         self._read_ready = threading.Condition(threading.RLock())
         self._readers = 0
@@ -257,7 +258,7 @@ class ReadWriteLockContext:
             self._lock.acquire_read(timeout=self._timeout)
         return self
 
-    def __exit__(self, *args) -> None:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """
         释放锁
 
@@ -357,17 +358,21 @@ class ShardedTaskStatusWithExpiry:
                     expiry_time = end_time + self.ttl
                     heapq.heappush(self.expiry_heaps[shard_idx], (expiry_time, task_id))
 
-    def remove_status(self, task_id: str) -> None:
+    def remove_status(self, task_id: str) -> bool:
         """
         移除任务状态（线程安全）
 
         Args:
             task_id: 任务ID
+
+        Returns:
+            bool: 任务状态存在并被移除时返回 True，不存在时返回 False
         """
         shard_idx = self._get_shard_index(task_id)
         with ReadWriteLockContext(self.rw_locks[shard_idx], write=True):
-            self.shards[shard_idx].pop(task_id, None)
+            removed = self.shards[shard_idx].pop(task_id, None) is not None
             # 注意：堆中的条目会在清理时自动处理，不需要立即移除
+            return removed
 
     def cleanup_expired(self, max_cleanup: Optional[int] = None) -> int:
         """
@@ -803,7 +808,8 @@ class BatchedStatusUpdater:
     - 高并发写入场景，减少状态更新的锁竞争
     - 需要批量处理大量状态更新的场景
 
-    示例：
+    示例::
+
         def update_func(task_id, status, **kwargs):
             # 实际的更新逻辑
             pass
@@ -832,7 +838,7 @@ class BatchedStatusUpdater:
         初始化批量状态更新器
 
         Args:
-            update_func: 实际的状态更新函数，接收 task_id, status, **kwargs
+            update_func: 实际的状态更新函数，接收 task_id, status, ``**kwargs``
             batch_size: 批量大小，达到此数量时立即刷新
             flush_interval: 刷新间隔（秒），达到此时间间隔时刷新
         """
@@ -956,6 +962,29 @@ class BatchedStatusUpdater:
             if pending_count > 0:
                 self._flush()
             return pending_count
+
+    def discard(self, task_id: str) -> bool:
+        """
+        丢弃批量队列中指定任务的未刷新更新
+
+        用于提交失败后的回滚：任务未能入队时，其在批量队列中的 pending
+        更新必须被移除，否则延迟刷新会把一条永远不会达终态的状态记录
+        写入底层存储。
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            bool: 批量队列中是否存在该任务的更新并被丢弃
+        """
+        discarded = False
+        with self._batch_lock:
+            kept = [item for item in self._batch if item["task_id"] != task_id]
+            if len(kept) != len(self._batch):
+                discarded = True
+                self._batch.clear()
+                self._batch.extend(kept)
+        return discarded
 
     def get_pending_count(self) -> int:
         """
@@ -1251,6 +1280,26 @@ class TaskStatusManager:
             count = self.sharded_status.get_total_count()
             self.sharded_status.clear_all()
             self.logger.info(f"已清除所有任务状态记录（共 {count} 条）")
+
+    def discard_task_status(self, task_id: str) -> bool:
+        """
+        丢弃缓冲区中该任务的待刷新更新并移除其状态记录
+
+        供提交失败回滚使用：仅调用 clear_task_status 无法撤回仍停留在
+        批量缓冲区中的 pending 更新，延迟刷新会把状态记录重新写入，
+        留下一条永远不会达终态的幽灵记录。
+
+        Args:
+            task_id: 要丢弃的任务ID
+
+        Returns:
+            bool: 缓冲区中是否存在该任务的更新并被丢弃
+        """
+        discarded = False
+        if self._batch_updater is not None:
+            discarded = self._batch_updater.discard(task_id)
+        self.sharded_status.remove_status(task_id)
+        return discarded
 
     def cleanup_old_task_status(self) -> int:
         """

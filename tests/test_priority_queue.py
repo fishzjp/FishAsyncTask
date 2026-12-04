@@ -44,8 +44,11 @@ class TestPrioritizedTask:
         # 优先级数字越小，优先级越高
         assert task1 < task2
         assert task2 > task1
-        # 相同优先级时，相等（因为其他字段 compare=False）
-        assert task1 == task3
+        # 相同优先级时按 submit_time 近似 FIFO：先提交的排前（与 Rust 实现一致）
+        assert task1 < task3
+        # submit_time 也相同时才相等
+        task4 = PrioritizedTask(1, "task4", lambda: None, (), {}, now)
+        assert task1 == task4
 
 
 class TestPriorityTaskQueue:
@@ -174,17 +177,30 @@ class TestPriorityTaskQueue:
         queue.put(PrioritizedTask(1, "task1", lambda: None, (), {}, time.time()))
         queue.put(PrioritizedTask(1, "task2", lambda: None, (), {}, time.time()))
 
-        # 队列已满，添加应该阻塞
+        # 队列已满，添加应该阻塞并最终超时
+        finished = threading.Event()
+        put_result = []
+
         def add_task():
-            task3 = PrioritizedTask(1, "task3", lambda: None, (), {}, time.time())
-            queue.put(task3, block=True, timeout=0.1)
+            try:
+                task3 = PrioritizedTask(1, "task3", lambda: None, (), {}, time.time())
+                queue.put(task3, block=True, timeout=0.1)
+                put_result.append("succeeded")
+            except stdlib_queue.Full:
+                put_result.append("full")
+            finally:
+                finished.set()
 
         thread = threading.Thread(target=add_task)
         thread.start()
-        thread.join(timeout=0.3)
 
-        # 线程应该已完成（超时）
-        assert not thread.is_alive()
+        # 用充裕的事件等待代替紧 join 断言：满载 CI 上线程调度延迟
+        # 可能远超 0.3s，紧断言会随机翻红（Windows runner 实测触发）
+        assert finished.wait(timeout=5.0)
+
+        # 语义断言：put 必须以 Full 超时告终，而不是悄悄成功
+        assert put_result == ["full"]
+        assert not queue.empty()
 
     def test_put_with_timeout_success(self):
         """测试带超时的添加成功"""
@@ -205,23 +221,33 @@ class TestPriorityTaskQueue:
         # 移除第一个任务
         queue.get(block=False)
 
-        thread.join(timeout=0.3)
-        assert added.is_set()
+        # 事件等待代替紧 join：线程调度延迟不再影响判定
+        assert added.wait(timeout=5.0)
+        thread.join(timeout=1.0)
 
     def test_get_with_timeout_blocks(self):
         """测试带超时的阻塞获取"""
         queue = PriorityTaskQueue()
 
+        finished = threading.Event()
+        get_result = []
+
         def get_task():
-            task = queue.get(block=True, timeout=0.1)
-            return task
+            try:
+                task = queue.get(block=True, timeout=0.1)
+                get_result.append(f"got:{task.task_id}")
+            except stdlib_queue.Empty:
+                get_result.append("empty")
+            finally:
+                finished.set()
 
         thread = threading.Thread(target=get_task)
         thread.start()
-        thread.join(timeout=0.3)
 
-        # 线程应该已完成（超时）
-        assert not thread.is_alive()
+        assert finished.wait(timeout=5.0)
+
+        # 语义断言：get 必须以 Empty 超时告终
+        assert get_result == ["empty"]
 
     def test_get_with_timeout_success(self):
         """测试带超时的获取成功"""
@@ -239,8 +265,8 @@ class TestPriorityTaskQueue:
         time.sleep(0.1)
         queue.put(PrioritizedTask(1, "task1", lambda: None, (), {}, time.time()))
 
-        thread.join(timeout=0.3)
-        assert retrieved.is_set()
+        assert retrieved.wait(timeout=5.0)
+        thread.join(timeout=1.0)
 
     def test_concurrent_operations(self):
         """测试并发操作"""
@@ -524,6 +550,7 @@ class TestPriorityTaskManager:
         assert task3.priority == 3
 
 
+@pytest.mark.timeout(20)
 class TestTaskDependencyManager:
     """测试 TaskDependencyManager 类"""
 
@@ -609,10 +636,14 @@ class TestTaskDependencyManager:
 
         manager.mark_completed("task_a")
 
+        # task_a 完成后：仅依赖 task_a 的 task1/task4 就绪，无依赖的 task2 就绪，
+        # task3 仍等待 task_b。
+        # （历史注：此测试曾因 get_ready_tasks 持锁重入死锁而从未执行到断言，
+        # 旧断言中 task1 与 task4 依赖相同却期望不同，属自相矛盾。）
         ready = manager.get_ready_tasks()
+        assert "task1" in ready
         assert "task2" in ready
         assert "task4" in ready
-        assert "task1" not in ready
         assert "task3" not in ready
 
     def test_has_circular_dependency_no_cycle(self):

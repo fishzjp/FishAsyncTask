@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
 class PerformanceMetrics:
@@ -146,7 +146,7 @@ class PerformanceMetrics:
                 "tasks_per_second": (self._tasks_submitted / uptime if uptime > 0 else 0.0),
             }
 
-    def get_percentiles(self, percentiles: List[int] = None) -> Dict[str, float]:
+    def get_percentiles(self, percentiles: Optional[List[int]] = None) -> Dict[str, float]:
         """
         获取执行时间百分位数
 
@@ -199,7 +199,7 @@ class SystemHealthMonitor:
     HEALTH_STATUS_YELLOW = "yellow"
     HEALTH_STATUS_RED = "red"
 
-    def __init__(self, logger: logging.Logger = None):
+    def __init__(self, logger: Optional[logging.Logger] = None):
         """
         初始化系统健康监控器
 
@@ -242,10 +242,10 @@ class SystemHealthMonitor:
     def register_health_check(
         self,
         name: str,
-        value_func: callable,
-        threshold: float = None,
-        status_warning: float = None,
-        status_critical: float = None,
+        value_func: Callable[[Dict[str, Any]], float],
+        threshold: Optional[float] = None,
+        status_warning: Optional[float] = None,
+        status_critical: Optional[float] = None,
     ) -> None:
         """
         注册健康检查项

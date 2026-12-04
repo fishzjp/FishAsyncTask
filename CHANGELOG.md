@@ -2,12 +2,54 @@
 
 所有值得注意的项目变更都将记录在此文件中。
 
-## [0.3.1] - 2026-03-05
+## [Unreleased]
 
 ### 新增
-- 完整的跨平台 wheel 支持（Linux, macOS, Windows）
-- CI/CD 自动化发布流程
-- 冒烟测试套件，快速验证核心功能
+- `submit_task` 新增 `priority` 关键字参数，优先级队列正式接入主流程
+  （此前 README 已宣传该用法，但 `priority` 实际会被透传给任务函数，
+  不产生任何调度效果）
+- `TaskManager.get_task_result(task_id, timeout=None, poll_interval=0.05)`：
+  阻塞等待任务完成并返回结果；任务失败抛 `RuntimeError`，
+  任务不存在抛 `ValueError`，超时抛 `TimeoutError`
+- `TaskManager` 支持上下文管理器协议（`with TaskManager() as manager:`），
+  退出时自动调用 `shutdown()`
+
+### 行为变更
+- `priority` 成为 `submit_task` 的保留关键字参数，不再透传给任务函数；
+  任务函数如需同名参数请改名
+- `TaskManager.task_queue` 属性类型由 `queue.Queue` 变为 `TaskChannel`
+  （接口兼容：get/put/put_nowait/qsize/empty/full/task_done 均可用）；
+  依赖 `isinstance(tm.task_queue, queue.Queue)` 的代码需调整
+- 任务出队顺序由严格 FIFO 变为优先级排序；同优先级按提交时间近似 FIFO
+  （同一时钟刻度内提交的任务顺序不保证）
+
+### 修复
+- 修复 `TaskDependencyManager.get_ready_tasks()` 持锁重入导致的死锁
+- 修复 Rust 优先级队列 `put(block=True)` 在队列满时不阻塞、
+  直接超容入队的缺陷（`maxsize` 此前形同虚设），并支持 `timeout`
+- 修复纯 Python 优先级队列 `put/get` 阻塞与超时语义错误
+- 修复 Rust 优先级队列适配器 `_tasks` 字典只增不减的内存泄漏
+- 队列空/满异常统一为标准库 `queue.Empty` / `queue.Full`
+- 修复 `check_cancelled_periodically` 无限循环阻塞调用线程的问题，
+  现在立即返回检查结果，节流逻辑交由调用方控制
+- 新增 `CancellationManager.get_task(task_id)` 访问器，
+  可按任务 ID 取回已注册的 `CancellableTask` 对象
+
+### 文档
+- 修正 README 性能表述与自家基线数据不符的问题（"2-4x" → 实测 1.08-2.16x）
+- 澄清内存对比的测量口径：tracemalloc 只统计 Python 堆，
+  不能得出"~100% 节省"的结论
+- 移除仓库中的内部开发方案文档（`docs/plans/`），
+  开发过程文档不再随开源仓库分发，并加入 `.gitignore` 防止误提交
+- 全面修正用户文档中与实际 API 不符的示例：移除不存在的构造参数
+  （`min_workers`/`max_workers`/`queue_size` 等，实际仅 `instance_key`）、
+  不存在的方法（`cancel_task`/`get_worker_count`/`get_tasks_by_status`/
+  `get_all_task_status`/`get_stats`/`shutdown(wait=)`）与
+  `args=`/`kwargs=` 透传写法；配置文档改为描述真实的环境变量
+  （`TASK_STATUS_TTL`/`MAX_TASK_STATUS_COUNT`/`TASK_CLEANUP_INTERVAL`/
+  `TASK_TIMEOUT`）与内置默认值
+
+## [0.3.1] - 2026-03-05
 
 ### 新增
 - 完整的跨平台 wheel 支持（Linux, macOS, Windows）

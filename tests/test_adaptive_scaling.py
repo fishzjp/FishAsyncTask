@@ -5,6 +5,7 @@
 
 import time
 from typing import Any, Dict
+from unittest.mock import patch
 
 import pytest
 
@@ -52,9 +53,9 @@ class TestAdaptiveWorkerManager:
         current_workers = 5
         queue_size = 50  # 队列大小超过阈值
 
-        # 记录扩展决策
+        # 记录扩展决策（显式注入 cpu_usage，避免依赖宿主机实时负载）
         should_scale, reason = manager.should_scale_up(
-            current_workers=current_workers, queue_size=queue_size
+            current_workers=current_workers, queue_size=queue_size, cpu_usage=0.0
         )
 
         # 应该扩展（队列大）
@@ -69,7 +70,7 @@ class TestAdaptiveWorkerManager:
         queue_size = 100
 
         should_scale, reason = manager.should_scale_up(
-            current_workers=current_workers, queue_size=queue_size
+            current_workers=current_workers, queue_size=queue_size, cpu_usage=0.0
         )
 
         # 不应该扩展（已达最大值）
@@ -83,19 +84,19 @@ class TestAdaptiveWorkerManager:
         current_workers = 5
         queue_size = 50
 
-        # 第一次扩展决策
-        should_scale1, _ = manager.should_scale_up(current_workers, queue_size)
+        # 第一次扩展决策（显式注入 cpu_usage，避免依赖宿主机实时负载）
+        should_scale1, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert should_scale1 is True
 
         # 立即再次检查（在冷却期内）
-        should_scale2, _ = manager.should_scale_up(current_workers, queue_size)
+        should_scale2, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert should_scale2 is False  # 冷却期内不扩展
 
         # 等待冷却期结束
         time.sleep(0.6)
 
         # 冷却期后应该可以扩展
-        should_scale3, _ = manager.should_scale_up(current_workers, queue_size)
+        should_scale3, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert should_scale3 is True
 
     def test_scale_down_decision(self):
@@ -377,12 +378,15 @@ class TestAdaptiveScalingCpuMonitoring:
         current_workers = 5
         queue_size = 100
 
-        # 即使没有 CPU 数据，也应该能做出决策
-        should_scale, reason = manager.should_scale_up(
-            current_workers=current_workers,
-            queue_size=queue_size,
-            cpu_usage=None,  # 模拟 psutil 不可用
-        )
+        # 即使没有 CPU 数据，也应该能做出决策。
+        # cpu_usage=None 会触发真实采样（依赖宿主机负载），这里显式
+        # mock 掉 get_cpu_usage 来模拟 psutil 不可用。
+        with patch.object(manager, "get_cpu_usage", return_value=None):
+            should_scale, reason = manager.should_scale_up(
+                current_workers=current_workers,
+                queue_size=queue_size,
+                cpu_usage=None,  # 模拟 psutil 不可用
+            )
 
         # 应该基于队列大小扩展
         assert should_scale is True
@@ -529,17 +533,17 @@ class TestAdaptiveScalingEdgeCases:
         current_workers = 5
         queue_size = 100
 
-        # 第一次触发扩展
-        should_scale1, _ = manager.should_scale_up(current_workers, queue_size)
+        # 第一次触发扩展（显式注入 cpu_usage，避免依赖宿主机实时负载）
+        should_scale1, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert should_scale1
 
         # 冷却期内不应该再次触发
-        should_scale2, _ = manager.should_scale_up(current_workers, queue_size)
+        should_scale2, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert not should_scale2
 
         # 等待冷却期后应该可以触发
         time.sleep(1.1)
-        should_scale3, _ = manager.should_scale_up(current_workers, queue_size)
+        should_scale3, _ = manager.should_scale_up(current_workers, queue_size, cpu_usage=0.0)
         assert should_scale3
 
     def test_mixed_fast_slow_tasks(self):

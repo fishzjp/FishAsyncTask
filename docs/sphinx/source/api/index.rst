@@ -15,6 +15,7 @@ TaskManager
 .. autoclass:: fish_async_task.TaskManager
     :members:
     :undoc-members:
+    :special-members: __init__, __enter__, __exit__
     :show-inheritance:
 
 异常
@@ -73,7 +74,7 @@ TaskManager
 自适应伸缩
 ^^^^^^^^^^
 
-.. autoclass:: fish_async_task.performance.AdaptiveScalingManager
+.. autoclass:: fish_async_task.performance.AdaptiveWorkerManager
     :members:
     :undoc-members:
     :show-inheritance:
@@ -81,7 +82,7 @@ TaskManager
 资源监控
 ^^^^^^^^^^
 
-.. autoclass:: fish_async_task.performance.ResourceMonitor
+.. autoclass:: fish_async_task.performance.SystemHealthMonitor
     :members:
     :undoc-members:
     :show-inheritance:
@@ -89,7 +90,7 @@ TaskManager
 分片状态管理
 ^^^^^^^^^^^^
 
-.. autoclass:: fish_async_task.performance.ShardedStatusManager
+.. autoclass:: fish_async_task.performance.ShardedTaskStatus
     :members:
     :undoc-members:
     :show-inheritance:
@@ -97,7 +98,7 @@ TaskManager
 批量更新
 ^^^^^^^^
 
-.. autoclass:: fish_async_task.performance.BatchStatusUpdater
+.. autoclass:: fish_async_task.performance.BatchedStatusUpdater
     :members:
     :undoc-members:
     :show-inheritance:

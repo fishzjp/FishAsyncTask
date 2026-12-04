@@ -53,10 +53,11 @@ class TestAdaptiveWorkerManager:
             max_workers=10,
         )
 
-        # 队列积压超过阈值
+        # 队列积压超过阈值（显式注入 cpu_usage，避免依赖宿主机实时负载）
         should_scale, reason = manager.should_scale_up(
             current_workers=2,
             queue_size=150,
+            cpu_usage=0.0,
         )
         assert should_scale is True
 

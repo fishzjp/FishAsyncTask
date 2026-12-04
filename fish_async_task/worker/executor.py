@@ -181,9 +181,7 @@ class TaskExecutor:
         with self._batch_lock:
             return len(self._batch_updates)
 
-    def _record_task_failure(
-        self, task_id: str, start_time: float, error: str
-    ) -> None:
+    def _record_task_failure(self, task_id: str, start_time: float, error: str) -> None:
         """记录任务失败状态"""
         self._queue_status_update(
             task_id, "failed", start_time=start_time, end_time=time.time(), error=error
@@ -305,6 +303,7 @@ class TaskExecutor:
         result_container: Dict[str, Any],
     ) -> threading.Thread:
         """创建并启动任务线程"""
+
         def task_wrapper() -> None:
             """任务包装器，捕获执行结果和异常"""
             try:

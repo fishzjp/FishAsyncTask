@@ -80,8 +80,11 @@ class TestCleanupThreadManager:
 
         manager.start()
 
-        # 等待至少执行一次清理
-        time.sleep(0.3)
+        # 等待至少执行一次清理（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）
+        deadline = time.monotonic() + 5.0
+        while cleanup_call_count["count"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 
@@ -96,7 +99,7 @@ class TestCleanupThreadManager:
         manager = CleanupThreadManager(
             logger=logger,
             running_event=running_event,
-            cleanup_interval=100,
+            cleanup_interval=0.05,  # 短间隔，让等待快速完整走完
             cleanup_func=cleanup_func,
         )
 
@@ -297,13 +300,17 @@ class TestCleanupThreadManager:
 
         manager.start()
 
-        # 等待足够的错误和成功执行
-        time.sleep(0.5)
+        # 等待 5 次错误 + 1 次成功执行（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）；
+        # 达到 6 次才能真正验证"成功后连续错误计数被重置"
+        deadline = time.monotonic() + 10.0
+        while call_count["count"] < 6 and time.monotonic() < deadline:
+            time.sleep(0.02)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 
         # 线程应该继续运行（错误重置）
-        assert call_count["count"] >= 5
+        assert call_count["count"] >= 6
 
     def test_cleanup_loop_keyboard_interrupt(self):
         """测试键盘中断"""
@@ -428,8 +435,11 @@ class TestCleanupThreadManager:
 
         manager.start()
 
-        # 等待多次清理
-        time.sleep(0.35)
+        # 等待至少 2 次清理（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）
+        deadline = time.monotonic() + 5.0
+        while call_count["count"] < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 
@@ -506,8 +516,11 @@ class TestCleanupThreadManagerIntegration:
 
         manager.start()
 
-        # 等待几次清理
-        time.sleep(0.3)
+        # 等待几次清理（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）
+        deadline = time.monotonic() + 5.0
+        while len(cleaned_items) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 
@@ -537,7 +550,11 @@ class TestCleanupThreadManagerIntegration:
 
         manager.start()
 
-        time.sleep(0.4)
+        # 等待错误恢复后出现成功清理（轮询等待条件达成，避免固定 sleep 对线程调度时序敏感）
+        deadline = time.monotonic() + 10.0
+        while success_count["success"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+
         running_event.clear()
         manager.cleanup_thread.join(timeout=1)
 

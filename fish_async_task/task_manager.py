@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .cleanup import CleanupThreadManager
 from .config import ConfigLoader
+from .task_channel import _SHUTDOWN_PRIORITY, TaskChannel
 from .task_status import TaskStatusManager
 from .types import TaskStatusDict, TaskTuple
 from .worker import TaskExecutor, WorkerManager
@@ -38,6 +39,7 @@ class TaskManager:
     DEFAULT_CLEANUP_INTERVAL = 300  # 5分钟
     DEFAULT_THREAD_JOIN_TIMEOUT = 2  # 秒
     DEFAULT_TASK_TIMEOUT = None  # 默认无超时限制
+    DEFAULT_TASK_PRIORITY = 5  # 默认任务优先级（数字越小优先级越高）
 
     # 工作线程配置常量
     DEFAULT_MIN_MAX_WORKERS = 4  # 最大工作线程数的最小值
@@ -59,10 +61,10 @@ class TaskManager:
 
         使用场景：
         - 默认情况下，使用 "default" 作为 instance_key，所有调用返回同一个实例
-        - 如果需要多个独立的任务管理器实例（例如：不同业务模块使用不同的管理器），
-          可以使用不同的 instance_key，每个 key 对应一个独立的单例实例
+        - 如果需要多个独立的任务管理器实例（例如：不同业务模块使用不同的管理器），可以使用不同的 instance_key，每个 key 对应一个独立的单例实例
 
-        示例：
+        示例::
+
             # 获取默认实例
             manager1 = TaskManager()
             manager2 = TaskManager()  # manager1 和 manager2 是同一个实例
@@ -140,8 +142,9 @@ class TaskManager:
 
     def _init_basic_structures(self) -> None:
         """初始化基础数据结构"""
-        self.task_queue: "queue.Queue[TaskTuple]" = queue.Queue(
-            maxsize=self.DEFAULT_QUEUE_SIZE
+        self.task_queue: TaskChannel = TaskChannel(
+            maxsize=self.DEFAULT_QUEUE_SIZE,
+            default_priority=self.DEFAULT_TASK_PRIORITY,
         )
         self.worker_threads: List[threading.Thread] = []
         self.threads_lock = threading.Lock()
@@ -312,13 +315,14 @@ class TaskManager:
         *args: Any,
         block: bool = False,
         timeout: Optional[float] = None,
+        priority: Optional[int] = None,
         **kwargs: Any,
     ) -> str:
         """
         提交任务到任务队列
 
         此方法是线程安全的，可以在多个线程中并发调用。
-        任务会被添加到队列中，由工作线程异步执行。
+        任务会被添加到队列中，由工作线程按优先级异步执行。
 
         Args:
             func: 要执行的任务函数
@@ -326,6 +330,9 @@ class TaskManager:
             block: 如果队列已满，是否阻塞等待。默认为 False。
             timeout: 阻塞等待的超时时间（秒）。仅在 block=True 时有效。
                      如果为 None，则无限等待。默认为 None。
+            priority: 任务优先级，数字越小优先级越高。默认为 None
+                     （使用 DEFAULT_TASK_PRIORITY = 5）。有效范围
+                     [0, 2**31 - 2]。同优先级任务按提交时间近似 FIFO。
             **kwargs: 任务函数的关键字参数
 
         Returns:
@@ -333,9 +340,12 @@ class TaskManager:
 
         Raises:
             TaskQueueFullError: 当队列已满且 block=False 时抛出
+            ValueError: priority 不是 int 或超出有效范围
 
         Note:
             - 任务函数应该是线程安全的
+            - block、timeout、priority 是保留关键字参数，不会传递给任务函数；
+              任务函数如需同名参数请通过 functools.partial 或改名规避
             - 如果 block=False 且队列已满，会抛出 TaskQueueFullError 异常
             - 如果 block=True，会阻塞等待直到队列有空间或超时
             - 提交后任务状态为"pending"，执行时变为"running"，完成后变为"completed"或"failed"
@@ -348,25 +358,46 @@ class TaskManager:
             >>> # 非阻塞模式提交任务
             >>> task_id = manager.submit_task(my_task, "task1", value=100)
             >>>
+            >>> # 高优先级任务（数字越小优先级越高）
+            >>> task_id = manager.submit_task(my_task, "urgent", value=1, priority=1)
+            >>>
             >>> # 阻塞模式提交任务（最多等待10秒）
             >>> task_id = manager.submit_task(
             ...     my_task, "task2", value=200, block=True, timeout=10.0
             ... )
         """
+        if priority is not None:
+            if not isinstance(priority, int) or isinstance(priority, bool):
+                raise ValueError(f"priority 必须是 int，实际: {type(priority).__name__}")
+            # 上界排除关闭哨兵的保留优先级（i32 最大值）
+            if not (0 <= priority < _SHUTDOWN_PRIORITY):
+                raise ValueError(
+                    f"priority 超出有效范围 [0, {_SHUTDOWN_PRIORITY - 1}]，实际: {priority}"
+                )
+
         task_id = str(uuid.uuid4())
 
+        # 先写 pending 状态，再入队：保证 pending → running → completed 的
+        # 写入顺序。若先入队后写状态，微任务可能在提交线程写入 pending 前
+        # 已被工作线程执行完毕，其 completed 更新反而先落地，迟到的 pending
+        # 会覆盖 completed，任务将永久停留在 pending（高并发微任务压测下
+        # 实测约 1/2000 概率触发）。
+        self.status_manager.update_task_status(task_id, "pending", submit_time=time.time())
+
         try:
-            if block:
-                self.task_queue.put((task_id, func, args, kwargs), timeout=timeout)
-            else:
-                self.task_queue.put_nowait((task_id, func, args, kwargs))
+            self.task_queue.put_task(
+                (task_id, func, args, kwargs),
+                priority=priority,
+                block=block,
+                timeout=timeout,
+            )
         except queue.Full:
+            # 入队失败必须回滚状态（含批量缓冲区中的 pending），
+            # 否则延迟刷新会留下一条永远不达终态的幽灵记录
+            self.status_manager.discard_task_status(task_id)
             error_msg = f"任务队列已满，无法提交任务 {task_id}"
             self.logger.error(error_msg)
             raise TaskQueueFullError(error_msg)
-
-        # 更新任务状态为pending
-        self.status_manager.update_task_status(task_id, "pending", submit_time=time.time())
 
         # 调度延迟的扩缩容检查，避免每次提交都触发检查
         self._schedule_scale_check()
@@ -390,7 +421,8 @@ class TaskManager:
                 - end_time: 结束时间（Unix时间戳，可选）
                 - result: 任务执行结果（仅当status为"completed"时存在）
                 - error: 错误信息（仅当status为"failed"时存在）
-            如果任务不存在或已被清理，则返回None
+
+            如果任务不存在或已被清理，则返回 None
 
         Example:
             >>> task_id = manager.submit_task(my_task, "task1")
@@ -424,6 +456,57 @@ class TaskManager:
             - 清除后，get_task_status将返回None
         """
         self.status_manager.clear_task_status(task_id)
+
+    def get_task_result(
+        self,
+        task_id: str,
+        timeout: Optional[float] = None,
+        poll_interval: float = 0.05,
+    ) -> Any:
+        """
+        阻塞等待任务完成并返回其结果
+
+        内部轮询任务状态，直到任务进入终态（completed / failed）。
+        任务成功时返回其结果；任务失败时抛出 RuntimeError 并携带错误信息。
+        此方法是线程安全的，可以在多个线程中并发调用。
+
+        Args:
+            task_id: 任务ID（由 submit_task 返回的字符串）
+            timeout: 最长等待时间（秒）。None 表示一直等待。默认为 None。
+            poll_interval: 状态轮询间隔（秒），必须大于 0。默认为 0.05。
+
+        Returns:
+            Any: 任务执行结果（与任务函数的返回值一致）
+
+        Raises:
+            ValueError: task_id 对应的任务不存在（从未提交或状态已被清理），
+                或 poll_interval <= 0
+            TimeoutError: 在 timeout 时间内任务未完成
+            RuntimeError: 任务执行失败，异常信息附在消息中
+
+        Example:
+            >>> task_id = manager.submit_task(my_task)
+            >>> result = manager.get_task_result(task_id, timeout=10)
+        """
+        if poll_interval <= 0:
+            raise ValueError(f"poll_interval 必须大于 0，当前为 {poll_interval}")
+
+        deadline = None if timeout is None else time.monotonic() + timeout
+        status = self.get_task_status(task_id)
+        if status is None:
+            raise ValueError(f"任务 {task_id} 不存在（从未提交或状态已被清理）")
+
+        while True:
+            if status is not None:
+                task_status = status["status"]
+                if task_status == "completed":
+                    return status.get("result")
+                if task_status == "failed":
+                    raise RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"等待任务 {task_id} 完成超时（timeout={timeout}s）")
+            time.sleep(poll_interval)
+            status = self.get_task_status(task_id)
 
     def shutdown(self) -> None:
         """
@@ -465,8 +548,39 @@ class TaskManager:
         # 清理资源（在所有线程退出后再清理）
         with self.threads_lock:
             self.worker_threads.clear()
+        # 清空任务通道（队列 + 载荷表），避免单例实例残留跨生命周期泄漏
+        self.task_queue.clear()
         self.status_manager.clear_task_status()
         self.logger.info("任务管理器已关闭")
+
+    def __enter__(self) -> "TaskManager":
+        """
+        上下文管理器入口，返回管理器自身
+
+        Returns:
+            TaskManager: 当前任务管理器实例
+
+        Example:
+            >>> with TaskManager() as manager:
+            ...     task_id = manager.submit_task(my_task)
+            ...     result = manager.get_task_result(task_id, timeout=10)
+        """
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """
+        上下文管理器出口，优雅关闭任务管理器
+
+        无论代码块是否抛出异常，退出时都会调用 shutdown()。
+        由于 TaskManager 是单例，退出 with 块会关闭该 instance_key
+        对应的共享实例；之后再次使用需重新创建实例。
+
+        Args:
+            exc_type: 异常类型（未抛出异常时为 None）
+            exc_val: 异常实例（未抛出异常时为 None）
+            exc_tb: 异常 traceback（未抛出异常时为 None）
+        """
+        self.shutdown()
 
     @classmethod
     def destroy_instance(cls, instance_key: str = "default") -> bool:

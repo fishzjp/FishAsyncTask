@@ -10,10 +10,13 @@ import queue
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ..types import TaskTuple
 from .adaptive import AdaptiveWorkerManager
+
+if TYPE_CHECKING:
+    from ..task_channel import TaskChannel
 
 
 class WorkerManager:
@@ -48,7 +51,7 @@ class WorkerManager:
     def __init__(
         self,
         logger: logging.Logger,
-        task_queue: "queue.Queue[TaskTuple]",
+        task_queue: "TaskChannel",
         worker_threads: List[threading.Thread],
         threads_lock: threading.Lock,
         running_event: threading.Event,
@@ -318,9 +321,7 @@ class WorkerManager:
                 current_workers = len(self.worker_threads)
                 queue_size = self.task_queue.qsize()
 
-            if self._adaptive_manager.should_scale_down(
-                current_workers, queue_size, idle_duration
-            ):
+            if self._adaptive_manager.should_scale_down(current_workers, queue_size, idle_duration):
                 return self._try_exit_if_above_min(thread_name)
             return False
 
@@ -330,9 +331,15 @@ class WorkerManager:
         return False
 
     # 编程错误类型列表，遇到时快速失败
-    _PROGRAMMING_ERRORS = frozenset({
-        "TypeError", "AttributeError", "ValueError", "KeyError", "IndexError",
-    })
+    _PROGRAMMING_ERRORS = frozenset(
+        {
+            "TypeError",
+            "AttributeError",
+            "ValueError",
+            "KeyError",
+            "IndexError",
+        }
+    )
 
     def _handle_task_exception(self, e: Exception, thread_name: str) -> bool:
         """
@@ -363,9 +370,7 @@ class WorkerManager:
             self.logger.error(f"工作线程遇到资源异常 [{type(e).__name__}]: {e}", exc_info=True)
             return False
         if isinstance(e, RuntimeError):
-            self.logger.error(
-                f"工作线程遇到运行时异常 [{type(e).__name__}]: {e}", exc_info=True
-            )
+            self.logger.error(f"工作线程遇到运行时异常 [{type(e).__name__}]: {e}", exc_info=True)
             return False
 
         error_type = type(e).__name__
