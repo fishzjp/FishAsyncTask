@@ -1,10 +1,15 @@
 # FishAsyncTask
 
-高性能异步任务管理器，支持线程池和动态伸缩。
+进程内线程池任务管理器：提交任务、等待结果、查询状态、按优先级调度，
+开箱即用。Python API + Rust 核心（状态存储与优先级队列）。
 
-**默认采用 Rust 核心实现**，提供卓越性能。安装即用，无需额外配置。
+适合替代裸 `ThreadPoolExecutor`：无需手写 `Future` 管理和状态簿记，
+任务状态可按 ID 随时查询，队列满时可阻塞提交或立即失败，工作线程数自动伸缩。
 
-[![GitHub](https://img.shields.io/github/stars/fishzjp/FishAsyncTask?style=social)](https://github.com/fishzjp/FishAsyncTask)
+[![CI](https://github.com/fishzjp/FishAsyncTask/actions/workflows/ci.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/ci.yml)
+[![Code Quality](https://github.com/fishzjp/FishAsyncTask/actions/workflows/code-quality.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/code-quality.yml)
+[![Docs](https://github.com/fishzjp/FishAsyncTask/actions/workflows/docs.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/docs.yml)
+[![PyPI](https://img.shields.io/pypi/v/fish-async-task.svg)](https://pypi.org/project/fish-async-task/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
 
@@ -24,9 +29,10 @@
 ### 核心功能
 - 🚀 **Rust 核心实现（默认）**：状态存储和优先级队列使用 Rust 实现，并发场景提升 1.2-2.2x（见下方性能基线）
 - 🔄 **动态伸缩**：根据任务队列大小自动调整工作线程数量
-- 📊 **任务状态追踪**：实时查询任务执行状态和结果
-- 🧹 **自动清理**：自动清理过期的任务状态记录
-- 🔒 **线程安全**：使用无锁数据结构保证并发安全
+- 📊 **任务状态追踪**：按任务 ID 查询执行状态，`get_task_result` 阻塞等待结果（支持超时）
+- 🧹 **自动清理**：自动清理过期的任务状态记录（TTL 可调）
+- 🔒 **线程安全**：核心数据结构并发安全
+- 🧰 **上下文管理器**：`with TaskManager() as manager:` 自动清理资源
 
 ### 高级功能
 - ⏱️ **任务超时**：支持配置任务执行超时时间
@@ -128,32 +134,33 @@ print(f"FishAsyncTask 版本: {fish_async_task.__version__}")
 from fish_async_task import TaskManager
 import time
 
-# 创建任务管理器实例（单例模式）
-task_manager = TaskManager()
-
 # 定义一个任务函数
 def my_task(name: str, value: int):
-    print(f"执行任务: {name}, 值: {value}")
     time.sleep(1)  # 模拟耗时操作
     return f"任务完成: {name}"
 
-# 提交任务（非阻塞模式）
+# 上下文管理器：退出时自动 shutdown
+with TaskManager() as task_manager:
+    # 提交任务（参数直接透传给任务函数）
+    task_id = task_manager.submit_task(my_task, "任务1", value=100)
+
+    # 阻塞等待结果（超时抛 TimeoutError，任务失败抛 RuntimeError）
+    result = task_manager.get_task_result(task_id, timeout=10)
+    print(result)
+```
+
+不习惯上下文管理器也可以显式管理生命周期：
+
+```python
+task_manager = TaskManager()
 task_id = task_manager.submit_task(my_task, "任务1", value=100)
-print(f"任务ID: {task_id}")
 
-# 等待任务完成并查询状态
-while True:
-    status = task_manager.get_task_status(task_id)
-    if status:
-        if status["status"] == "completed":
-            print(f"任务完成，结果: {status.get('result')}")
-            break
-        elif status["status"] == "failed":
-            print(f"任务失败: {status.get('error')}")
-            break
-    time.sleep(0.1)
+# 或者轮询状态（不阻塞）
+status = task_manager.get_task_status(task_id)
+if status and status["status"] == "completed":
+    print(f"结果: {status.get('result')}")
 
-# 关闭任务管理器
+# 关闭任务管理器（幂等，可安全重复调用）
 task_manager.shutdown()
 ```
 

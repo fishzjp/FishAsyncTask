@@ -8,6 +8,11 @@
 - `submit_task` 新增 `priority` 关键字参数，优先级队列正式接入主流程
   （此前 README 已宣传该用法，但 `priority` 实际会被透传给任务函数，
   不产生任何调度效果）
+- `TaskManager.get_task_result(task_id, timeout=None, poll_interval=0.05)`：
+  阻塞等待任务完成并返回结果；任务失败抛 `RuntimeError`，
+  任务不存在抛 `ValueError`，超时抛 `TimeoutError`
+- `TaskManager` 支持上下文管理器协议（`with TaskManager() as manager:`），
+  退出时自动调用 `shutdown()`
 
 ### 行为变更
 - `priority` 成为 `submit_task` 的保留关键字参数，不再透传给任务函数；
@@ -36,6 +41,13 @@
   不能得出"~100% 节省"的结论
 - 移除仓库中的内部开发方案文档（`docs/plans/`），
   开发过程文档不再随开源仓库分发，并加入 `.gitignore` 防止误提交
+- 全面修正用户文档中与实际 API 不符的示例：移除不存在的构造参数
+  （`min_workers`/`max_workers`/`queue_size` 等，实际仅 `instance_key`）、
+  不存在的方法（`cancel_task`/`get_worker_count`/`get_tasks_by_status`/
+  `get_all_task_status`/`get_stats`/`shutdown(wait=)`）与
+  `args=`/`kwargs=` 透传写法；配置文档改为描述真实的环境变量
+  （`TASK_STATUS_TTL`/`MAX_TASK_STATUS_COUNT`/`TASK_CLEANUP_INTERVAL`/
+  `TASK_TIMEOUT`）与内置默认值
 
 ## [0.3.1] - 2026-03-05
 

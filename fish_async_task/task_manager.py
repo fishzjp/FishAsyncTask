@@ -450,6 +450,57 @@ class TaskManager:
         """
         self.status_manager.clear_task_status(task_id)
 
+    def get_task_result(
+        self,
+        task_id: str,
+        timeout: Optional[float] = None,
+        poll_interval: float = 0.05,
+    ) -> Any:
+        """
+        阻塞等待任务完成并返回其结果
+
+        内部轮询任务状态，直到任务进入终态（completed / failed）。
+        任务成功时返回其结果；任务失败时抛出 RuntimeError 并携带错误信息。
+        此方法是线程安全的，可以在多个线程中并发调用。
+
+        Args:
+            task_id: 任务ID（由 submit_task 返回的字符串）
+            timeout: 最长等待时间（秒）。None 表示一直等待。默认为 None。
+            poll_interval: 状态轮询间隔（秒），必须大于 0。默认为 0.05。
+
+        Returns:
+            Any: 任务执行结果（与任务函数的返回值一致）
+
+        Raises:
+            ValueError: task_id 对应的任务不存在（从未提交或状态已被清理），
+                或 poll_interval <= 0
+            TimeoutError: 在 timeout 时间内任务未完成
+            RuntimeError: 任务执行失败，异常信息附在消息中
+
+        Example:
+            >>> task_id = manager.submit_task(my_task)
+            >>> result = manager.get_task_result(task_id, timeout=10)
+        """
+        if poll_interval <= 0:
+            raise ValueError(f"poll_interval 必须大于 0，当前为 {poll_interval}")
+
+        deadline = None if timeout is None else time.monotonic() + timeout
+        status = self.get_task_status(task_id)
+        if status is None:
+            raise ValueError(f"任务 {task_id} 不存在（从未提交或状态已被清理）")
+
+        while True:
+            if status is not None:
+                task_status = status["status"]
+                if task_status == "completed":
+                    return status.get("result")
+                if task_status == "failed":
+                    raise RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"等待任务 {task_id} 完成超时（timeout={timeout}s）")
+            time.sleep(poll_interval)
+            status = self.get_task_status(task_id)
+
     def shutdown(self) -> None:
         """
         关闭任务管理器
@@ -494,6 +545,35 @@ class TaskManager:
         self.task_queue.clear()
         self.status_manager.clear_task_status()
         self.logger.info("任务管理器已关闭")
+
+    def __enter__(self) -> "TaskManager":
+        """
+        上下文管理器入口，返回管理器自身
+
+        Returns:
+            TaskManager: 当前任务管理器实例
+
+        Example:
+            >>> with TaskManager() as manager:
+            ...     task_id = manager.submit_task(my_task)
+            ...     result = manager.get_task_result(task_id, timeout=10)
+        """
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """
+        上下文管理器出口，优雅关闭任务管理器
+
+        无论代码块是否抛出异常，退出时都会调用 shutdown()。
+        由于 TaskManager 是单例，退出 with 块会关闭该 instance_key
+        对应的共享实例；之后再次使用需重新创建实例。
+
+        Args:
+            exc_type: 异常类型（未抛出异常时为 None）
+            exc_val: 异常实例（未抛出异常时为 None）
+            exc_tb: 异常 traceback（未抛出异常时为 None）
+        """
+        self.shutdown()
 
     @classmethod
     def destroy_instance(cls, instance_key: str = "default") -> bool:

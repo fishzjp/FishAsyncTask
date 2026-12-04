@@ -11,9 +11,9 @@ FishAsyncTask 支持通过 ``instance_key`` 创建多个独立的任务管理器
     from fish_async_task import TaskManager
 
     # 创建不同业务模块的独立管理器
-    order_manager = TaskManager(instance_key="order", min_workers=4)
-    payment_manager = TaskManager(instance_key="payment", min_workers=2)
-    notification_manager = TaskManager(instance_key="notification", min_workers=8)
+    order_manager = TaskManager(instance_key="order")
+    payment_manager = TaskManager(instance_key="payment")
+    notification_manager = TaskManager(instance_key="notification")
 
     # 每个管理器独立运行，互不干扰
     order_task = order_manager.submit_task(process_order)
@@ -28,59 +28,56 @@ FishAsyncTask 支持通过 ``instance_key`` 创建多个独立的任务管理器
 任务优先级
 -----------
 
-使用 PriorityTaskManager 实现基于优先级的任务调度：
+TaskManager 内置优先级队列，通过 ``priority`` 关键字参数提交：
+
+.. code-block:: python
+
+    # 数字越小越先执行（默认优先级为 5）
+    manager.submit_task(critical_task, priority=1)    # 紧急任务
+    manager.submit_task(normal_task, priority=5)      # 普通任务
+    manager.submit_task(background_task, priority=10) # 后台任务
+
+``priority`` 是保留关键字参数，不会透传给任务函数。
+
+独立的优先级队列组件
+~~~~~~~~~~~~~~~~~~~~
+
+如果只需要队列本身（不含线程池），可以使用
+``fish_async_task.performance`` 中的 ``PriorityTaskManager``：
 
 .. code-block:: python
 
     from fish_async_task.performance import PriorityTaskManager
 
-    # 创建优先级队列管理器
-    manager = PriorityTaskManager(
-        min_workers=4,
-        max_workers=16,
-    )
+    # maxsize：队列最大长度，默认 1000
+    pq = PriorityTaskManager(maxsize=1000)
 
-    # 提交不同优先级的任务（1-10，10最高）
-    manager.submit_task(
-        critical_task,
-        priority=10,  # 紧急任务
-    )
+    # 提交任务：返回任务 ID；priority 数字越小越先出队
+    task_id = pq.submit_task(my_func, "arg1", priority=1)
 
-    manager.submit_task(
-        normal_task,
-        priority=5,  # 普通任务
-    )
-
-    manager.submit_task(
-        background_task,
-        priority=1,  # 后台任务
-    )
+    # 消费任务：取出优先级最高的任务（PrioritizedTask 对象）
+    task = pq.get_task(timeout=1.0)
 
 动态伸缩
 --------
 
-TaskManager 会根据负载自动调整工作线程数量：
+TaskManager 会根据负载自动调整工作线程数量，无需手动配置：
+
+* 空闲时保持最少 1 个工作线程
+* 队列积压时自动扩容，上限为 ``max(4, CPU 核心数 × 4)``
+* 空闲线程超过 60 秒后自动回收
 
 .. code-block:: python
 
     from fish_async_task import TaskManager
 
-    manager = TaskManager(
-        min_workers=2,      # 最小保持 2 个线程
-        max_workers=16,     # 最大扩展到 16 个线程
-        idle_timeout=60,    # 空闲线程 60 秒后退出
-    )
+    manager = TaskManager()
 
-    # 查看当前工作线程数
-    print(f"当前工作线程: {manager.get_worker_count()}")
-
-    # 批量提交任务，管理器会自动扩展
+    # 批量提交任务，管理器会自动扩展工作线程
     for i in range(100):
         manager.submit_task(some_task)
-    # 此时工作线程数会自动增加
 
-    # 任务完成后，空闲线程会自动退出
-    # 等待 60 秒后，线程数会回到 min_workers
+    # 任务完成后，空闲线程会在 60 秒后自动退出
 
 任务状态管理
 ------------
@@ -92,52 +89,37 @@ TaskManager 会根据负载自动调整工作线程数量：
 
     status = manager.get_task_status(task_id)
 
-    # 状态包含以下信息：
+    # 任务存在时，状态字典包含以下字段：
     {
-        "task_id": "...",
-        "status": "completed",  # pending, running, completed, failed, cancelled
-        "result": ...,           # 完成时的结果
-        "error": None,           # 失败时的错误信息
-        "created_time": 1234567890.0,
-        "started_time": 1234567891.0,
-        "completed_time": 1234567892.0,
-        "worker_id": "worker-1",
+        "status": "completed",   # pending / running / completed / failed
+        "submit_time": 1234567890.0,   # 提交时间（Unix 时间戳）
+        "start_time": 1234567891.0,    # 开始执行时间
+        "end_time": 1234567892.0,      # 结束时间
+        "result": ...,           # 仅 status == "completed" 时存在
+        "error": ...,            # 仅 status == "failed" 时存在
     }
 
-按状态查询
-~~~~~~~~~~
+    # 任务不存在或状态已被清理时返回 None
+    if status is None:
+        print("任务不存在或状态已被清理")
 
-.. code-block:: python
+.. note::
 
-    # 获取所有等待中的任务
-    pending_tasks = manager.get_tasks_by_status("pending")
+    任务状态默认保留 1 小时（环境变量 ``TASK_STATUS_TTL`` 可调），
+    之后会被自动清理。需要长期保存结果，请在任务完成后及时取出。
 
-    # 获取所有运行中的任务
-    running_tasks = manager.get_tasks_by_status("running")
-
-    # 获取所有已完成的任务
-    completed_tasks = manager.get_tasks_by_status("completed")
-
-    # 获取所有失败的任务
-    failed_tasks = manager.get_tasks_by_status("failed")
-
-状态历史
+清除状态
 ~~~~~~~~
 
 .. code-block:: python
 
-    # 获取所有任务状态
-    all_status = manager.get_all_task_status()
-
-    # 统计各状态任务数量
-    from collections import Counter
-    status_counts = Counter(s["status"] for s in all_status.values())
-    print(status_counts)
+    manager.clear_task_status(task_id)   # 清除单条
+    manager.clear_task_status()          # 清除全部（不影响正在执行的任务）
 
 Rust 核心实现
 --------------
 
-FishAsyncTask 默认使用 Rust 核心实现，提供卓越性能：
+FishAsyncTask 默认使用 Rust 核心实现：
 
 .. code-block:: python
 
@@ -156,20 +138,22 @@ FishAsyncTask 默认使用 Rust 核心实现，提供卓越性能：
 * **任务依赖** - 使用 Petgraph 图库处理复杂的任务依赖关系
 * **批量 API** - 减少跨语言调用开销，提升批量操作性能
 
-性能优化
+性能组件
 --------
 
-批量更新
-~~~~~~~~
+``fish_async_task.performance`` 提供可选的性能优化组件。
+
+批量状态更新
+~~~~~~~~~~~~
 
 .. code-block:: python
 
-    from fish_async_task.performance import BatchStatusUpdater
+    from fish_async_task.performance import BatchedStatusUpdater
 
-    # 使用批量更新减少锁竞争
-    manager = TaskManager(
-        batch_update=True,        # 启用批量更新
-        batch_update_interval=1,  # 每 1 秒批量更新一次
+    # 将状态更新先写入缓冲区，批量刷入底层存储，减少锁竞争
+    updater = BatchedStatusUpdater(
+        buffer_size=100,      # 缓冲区满时自动刷新
+        flush_interval=1.0,   # 每 1 秒定时刷新
     )
 
 分片状态存储
@@ -177,101 +161,113 @@ FishAsyncTask 默认使用 Rust 核心实现，提供卓越性能：
 
 .. code-block:: python
 
-    from fish_async_task.performance import ShardedStatusManager
+    from fish_async_task.performance import ShardedTaskStatus
 
-    # 使用分片存储提高并发性能
-    status_manager = ShardedStatusManager(num_shards=16)
+    # 按任务 ID 哈希分片，降低高并发下的锁竞争
+    status_store = ShardedTaskStatus(shard_count=16)
 
-资源监控
+    status_store.update_status(task_id, {"status": "running"})
+    status_store.get_status(task_id)
+
+性能监控
 --------
 
 .. code-block:: python
 
-    from fish_async_task.performance import ResourceMonitor
-
-    # 创建资源监控器
-    monitor = ResourceMonitor(
-        max_memory_mb=1024,      # 最大内存 1GB
-        max_cpu_percent=80,      # 最大 CPU 使用率 80%
-        check_interval=5,        # 每 5 秒检查一次
+    from fish_async_task.performance import (
+        PerformanceMetrics,
+        SystemHealthMonitor,
     )
 
-    # 启动监控
-    monitor.start()
+    # 记录任务指标，查看分位数
+    metrics = PerformanceMetrics(max_history=1000)
+    metrics.record_task_completed(execution_time=0.12, queue_wait_time=0.01)
+    metrics.record_task_failed(execution_time=0.05)
 
-    # 获取当前资源使用情况
-    usage = monitor.get_current_usage()
-    print(f"内存使用: {usage['memory_mb']} MB")
-    print(f"CPU 使用率: {usage['cpu_percent']}%")
+    print(metrics.get_metrics())
+    print(metrics.get_percentiles(percentiles=[50, 95, 99]))
 
-    # 停止监控
-    monitor.stop()
+    # 系统健康检查：value_func 从指标字典计算检查值，配合阈值判定状态
+    monitor = SystemHealthMonitor()
+    monitor.register_health_check(
+        "queue_size",
+        value_func=lambda metrics: metrics.get("queue_size", 0),
+        threshold=900,
+    )
+    print(monitor.get_health_status())
 
 自适应伸缩
 ----------
 
+``AdaptiveWorkerManager`` 是伸缩决策组件：根据队列大小、CPU 使用率
+和任务耗时给出扩缩容建议，供自建线程池参考。
+
 .. code-block:: python
 
-    from fish_async_task.performance import AdaptiveScalingManager
+    from fish_async_task.performance import AdaptiveWorkerManager
 
-    # 创建自适应伸缩管理器
-    scaling_manager = AdaptiveScalingManager(
-        base_manager=manager,
-        scale_up_threshold=0.8,   # 队列 80% 满时扩容
-        scale_down_threshold=0.2, # 队列 20% 满时缩容
-        scale_up_step=2,          # 每次增加 2 个线程
-        scale_down_step=1,        # 每次减少 1 个线程
+    scaler = AdaptiveWorkerManager(
+        min_workers=2,
+        max_workers=10,
+        cpu_threshold=0.8,          # CPU 使用率阈值（0-1）
+        queue_threshold=100,        # 队列大小阈值
+        scale_up_cooldown=30.0,     # 扩容冷却期（秒）
+        scale_down_cooldown=60.0,   # 缩容冷却期（秒）
     )
 
-    # 启动自适应伸缩
-    scaling_manager.start()
+    # 伸缩决策
+    should, reason = scaler.should_scale_up(
+        current_workers=5, queue_size=120, cpu_usage=0.9
+    )
+    should, reason = scaler.should_scale_down(current_workers=5, queue_size=2)
 
-    # 根据负载自动调整工作线程数
+    print(scaler.get_scaling_metrics(current_workers=5, queue_size=120))
+
+.. note::
+
+    TaskManager 内置了线程自动伸缩；``AdaptiveWorkerManager``
+    面向需要自建调度逻辑的场景。
 
 任务取消
 --------
 
-取消等待中的任务
-~~~~~~~~~~~~~~~~
+TaskManager 本身不提供 ``cancel_task``；取消是协作式的，
+由 ``fish_async_task.performance`` 中的 ``TaskCancellationManager``
+配合任务函数完成：任务函数需要定期检查取消事件并自行退出。
 
 .. code-block:: python
 
-    task_id = manager.submit_task(long_running_task)
-
-    # 取消任务
-    if manager.cancel_task(task_id):
-        print("任务已取消")
-    else:
-        print("任务无法取消（可能已完成或正在运行）")
-
-取消回调
-~~~~~~~~
-
-.. code-block:: python
-
-    def on_cancel(task_id):
-        print(f"任务 {task_id} 被取消")
-
-    manager.submit_task(
-        long_running_task,
-        on_cancel=on_cancel,
+    from fish_async_task import TaskManager
+    from fish_async_task.performance.task_cancellation import (
+        TaskCancellationManager,
     )
+
+    manager = TaskManager()
+    cancel_mgr = TaskCancellationManager()
+
+    def long_running_task(n, cancel_event):
+        for i in range(n):
+            if cancel_event.is_cancelled():
+                return None  # 协作式退出
+            # ... 处理逻辑 ...
+        return "done"
+
+    # 注册可取消任务，拿到取消事件
+    cancel_event = cancel_mgr.register_task("job-1", long_running_task, args=(10**7,))
+
+    # 提交到任务管理器（cancel_event 透传给任务函数）
+    task_id = manager.submit_task(long_running_task, 10**7, cancel_event=cancel_event)
+
+    # 需要时发起取消；任务函数在下次检查时退出
+    cancelled = cancel_mgr.cancel_task("job-1")
+
+.. note::
+
+    如果任务函数不检查取消事件，取消请求不会中断它的执行——
+    这是协作式取消的固有语义。批量取消可用 ``cancel_mgr.cancel_all()``。
 
 监控与日志
 ----------
-
-获取统计信息
-~~~~~~~~~~~~
-
-.. code-block:: python
-
-    stats = manager.get_stats()
-    print(f"总任务数: {stats['total_tasks']}")
-    print(f"等待中: {stats['pending_count']}")
-    print(f"运行中: {stats['running_count']}")
-    print(f"已完成: {stats['completed_count']}")
-    print(f"失败: {stats['failed_count']}")
-    print(f"当前工作线程: {stats['worker_count']}")
 
 自定义日志
 ~~~~~~~~~~

@@ -28,7 +28,7 @@ A: 运行以下命令::
 
     python -c "import fish_async_task; print(fish_async_task.__version__)"
 
-    应该输出当前版本号，如 0.3.0
+    应该输出当前版本号，如 0.3.1
 
 使用问题
 ---------
@@ -36,79 +36,87 @@ A: 运行以下命令::
 Q: 如何选择合适的工作线程数？
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A: 根据任务类型选择：
+A: 不需要选择——TaskManager 自动管理工作线程数：
 
-* **I/O 密集型** （网络请求、文件读写）：max_workers = CPU核心数 × 2 到 4
-* **CPU 密集型** （计算密集）：max_workers = CPU核心数
-* **混合型**：先从小规模测试开始，逐步调整
+* 空闲时保持最少 1 个工作线程
+* 队列积压时自动扩容，上限为 ``max(4, CPU 核心数 × 4)``
+* 空闲线程超过 60 秒后自动回收
 
-查看 CPU 核心数::
-
-    import os
-    print(os.cpu_count())
+线程数无法手动指定。如果你的场景确实需要自定义线程池策略，
+可以参考 ``fish_async_task.performance`` 中的 ``AdaptiveWorkerManager``
+自行搭建调度逻辑（见 :doc:`advanced`）。
 
 Q: 任务提交失败，提示队列已满？
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A: 有两种解决方案：
-
-1. **增加队列大小**::
-
-    manager = TaskManager(queue_size=2000)  # 默认 1000
-
-2. **阻塞等待队列有空位**::
+A: 队列长度固定为 1000。队列满说明生产速度超过了消费能力，
+推荐使用阻塞提交，等待队列有空位::
 
     task_id = manager.submit_task(
         func,
         block=True,      # 等待队列有空位
-        timeout=30,      # 最多等待 30 秒
+        timeout=30,      # 最多等待 30 秒；超时抛出 queue.Full
     )
+
+非阻塞模式下队列满会立即抛出 ``queue.Full``，
+调用方可据此实现自己的限流策略。
 
 Q: 如何处理长时间运行的任务？
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A: 有几种策略：
 
-1. **设置任务超时**::
+1. **设置全局任务超时** （环境变量，进程级生效）::
 
-    task_id = manager.submit_task(
-        long_running_task,
-        timeout=3600,  # 1 小时超时
-    )
+    export TASK_TIMEOUT=3600  # 单任务默认超时 1 小时
 
-2. **使用回调处理结果**::
+2. **阻塞等待结果并设置超时**::
 
-    def on_complete(task_id, result):
-        print(f"任务 {task_id} 完成: {result}")
+    result = manager.get_task_result(task_id, timeout=3600)
 
-    task_id = manager.submit_task(
-        long_running_task,
-        on_complete=on_complete,
-    )
-
-3. **定期检查状态**::
+3. **定期检查状态** （不阻塞调用线程）::
 
     task_id = manager.submit_task(long_running_task)
     # ...
     status = manager.get_task_status(task_id)
-    if status["status"] == "completed":
+    if status is not None and status["status"] == "completed":
         result = status["result"]
+
+注意：任务状态默认保留 1 小时（``TASK_STATUS_TTL`` 可调），
+超时后查询返回 ``None``。
 
 Q: 能否取消正在运行的任务？
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A: 取消任务取决于任务的状态：
-
-* **等待中**：可以立即取消
-* **运行中**：无法直接取消，任务会继续执行直到完成或失败
+A: 可以，但取消是**协作式**的。TaskManager 自身没有 ``cancel_task``
+方法；使用 ``TaskCancellationManager`` 注册取消事件，
+任务函数在执行过程中定期检查事件并自行退出：
 
 .. code-block:: python
 
-    success = manager.cancel_task(task_id)
-    if success:
-        print("任务已取消")
-    else:
-        print("任务无法取消（可能正在运行或已完成）")
+    from fish_async_task import TaskManager
+    from fish_async_task.performance.task_cancellation import (
+        TaskCancellationManager,
+    )
+
+    manager = TaskManager()
+    cancel_mgr = TaskCancellationManager()
+
+    def long_running_task(n, cancel_event):
+        for i in range(n):
+            if cancel_event.is_cancelled():
+                return None  # 协作式退出
+            # ... 处理逻辑 ...
+        return "done"
+
+    cancel_event = cancel_mgr.register_task("job-1", long_running_task, args=(10**7,))
+    task_id = manager.submit_task(long_running_task, 10**7, cancel_event=cancel_event)
+
+    # 发起取消；任务函数在下次检查时退出
+    cancel_mgr.cancel_task("job-1")
+
+如果任务函数不检查取消事件，取消请求不会中断执行。
+已提交但尚未开始的任务也无法从队列中移除。
 
 Q: 多个 TaskManager 实例会互相影响吗？
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -129,68 +137,64 @@ A: 使用不同的 instance_key 创建的实例是完全独立的：
 Q: 内存占用过高怎么办？
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A: 检查以下几点：
+A: 最常见的原因是任务状态积累。任务状态默认保留 1 小时、
+最多 10000 条，可通过环境变量收紧::
 
-1. **减少任务状态缓存**::
+    export TASK_STATUS_TTL=1800        # 30 分钟后清理
+    export MAX_TASK_STATUS_COUNT=5000  # 最多保留 5000 条
 
-    manager = TaskManager(
-        task_status_ttl=1800,         # 30 分钟后清理
-        max_task_status_count=5000,   # 最多保留 5000 条
-    )
+也可以在拿到结果后立即清除单条状态::
 
-2. **减小队列大小**::
+    result = manager.get_task_result(task_id)
+    manager.clear_task_status(task_id)
 
-    manager = TaskManager(queue_size=500)
-
-3. **减少工作线程数**::
-
-    manager = TaskManager(max_workers=8)
+队列长度（1000）与工作线程数为内部管理，不产生无界内存增长。
 
 Q: 如何提升性能？
 ~~~~~~~~~~~~~~~~~~~
 
 A: 根据瓶颈选择方案：
 
-1. **启用 Rust 扩展** （实验性）::
+1. **确认 Rust 核心已启用** （默认启用）::
 
-    pip install fish-async-task[performance]
+    python -c "from fish_async_task._rust import is_rust_available; print(is_rust_available())"
 
-2. **使用批量更新**::
+2. **启用批量状态更新** （性能模块，减少锁竞争）::
 
-    manager = TaskManager(
-        batch_update=True,
-        batch_update_interval=1,
-    )
+    from fish_async_task.performance import BatchedStatusUpdater
+
+    updater = BatchedStatusUpdater(buffer_size=100, flush_interval=1.0)
 
 3. **启用分片状态存储**::
 
-    from fish_async_task.performance import ShardedStatusManager
-    status_manager = ShardedStatusManager(num_shards=16)
+    from fish_async_task.performance import ShardedTaskStatus
 
-4. **调整工作线程数**::
+    status_store = ShardedTaskStatus(shard_count=16)
 
-    # 增加工作线程
-    manager = TaskManager(max_workers=16)
+4. **合并小任务**：任务提交与状态记录有固定开销，
+   把大量微秒级操作合并为一个批次任务提交，吞吐量提升显著::
+
+    # 不推荐：每个元素一个任务
+    for item in items:
+        manager.submit_task(process_one, item)
+
+    # 推荐：一批元素一个任务
+    manager.submit_task(process_batch, items)
 
 Q: 任务执行速度很慢？
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 A: 排查步骤：
 
-1. **检查工作线程数**::
+1. **确认任务确实在并行执行**：多个 ``submit_task`` 之后
+   状态应较快变为 ``running``；如果长期 ``pending``，说明工作线程已满，
+   任务在排队。
 
-    print(f"工作线程数: {manager.get_worker_count()}")
+2. **检查是否受 GIL 限制**：TaskManager 是线程池，
+   CPU 密集型任务无法利用多核（GIL 瓶颈），适合 I/O 密集型场景。
+   CPU 密集型任务建议使用 ``multiprocessing``。
 
-2. **检查任务是否真的在并行执行**::
-
-    # 查看运行中的任务
-    running = manager.get_tasks_by_status("running")
-    print(f"运行中任务: {len(running)}")
-
-3. **检查是否有 GIL 限制** （CPU 密集型任务）::
-
-    # 考虑使用多进程替代多线程
-    from multiprocessing import Pool
+3. **检查单个任务是否持锁过久**：任务内部的全局锁会把并行退化成串行。
 
 错误处理
 ---------
@@ -236,9 +240,12 @@ A: 通过任务状态获取：
 .. code-block:: python
 
     status = manager.get_task_status(task_id)
-    if status["status"] == "failed":
+    if status is not None and status["status"] == "failed":
         error = status["error"]
         print(f"任务失败: {error}")
+
+使用 ``get_task_result`` 时，任务失败会直接抛出 ``RuntimeError``，
+消息中携带错误信息。
 
 最佳实践
 ----------
@@ -254,30 +261,23 @@ A: 推荐模式：
     from fish_async_task import TaskManager
 
     # 创建全局单例
-    task_manager = TaskManager(
-        min_workers=4,
-        max_workers=16,
-    )
+    task_manager = TaskManager()
 
     # 提交后台任务
     @app.post("/process")
     def start_process():
-        task_id = task_manager.submit_task(
-            background_job,
-            args=(data,),
-        )
+        task_id = task_manager.submit_task(background_job, data)
         return {"task_id": task_id}
 
     # 查询结果
     @app.get("/result/{task_id}")
     def get_result(task_id: str):
-        status = task_manager.get_task_status(task_id)
-        return status
+        return task_manager.get_task_status(task_id)
 
     # 应用关闭时清理
     @app.on_event("shutdown")
     def shutdown():
-        task_manager.shutdown(wait=True)
+        task_manager.shutdown()
 
 Q: 如何处理大量短任务？
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -294,4 +294,4 @@ A: 推荐批量处理：
     batch_size = 100
     for i in range(0, len(items), batch_size):
         batch = items[i:i + batch_size]
-        manager.submit_task(process_batch, args=(batch,))
+        manager.submit_task(process_batch, batch)
