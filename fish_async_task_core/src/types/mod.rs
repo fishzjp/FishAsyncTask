@@ -64,9 +64,10 @@ impl Clone for TaskStatusDict {
             submit_time: self.submit_time,
             start_time: self.start_time,
             end_time: self.end_time,
-            result: self.result.as_ref().map(|py_obj| {
-                Python::with_gil(|py| py_obj.clone_ref(py))
-            }),
+            result: self
+                .result
+                .as_ref()
+                .map(|py_obj| Python::with_gil(|py| py_obj.clone_ref(py))),
             error: self.error.clone(),
             worker_id: self.worker_id.clone(),
         }

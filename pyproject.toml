@@ -113,4 +113,9 @@ module = [
 ]
 ignore_missing_imports = true
 
+# Rust 编译产物（PyO3 扩展模块），无 Python 源码/存根
+[[tool.mypy.overrides]]
+module = "fish_async_task._core"
+ignore_missing_imports = true
+
 

@@ -92,7 +92,8 @@ impl PyPriorityTaskQueue {
             let mut state = self.sync.state.lock();
 
             if self.maxsize > 0 {
-                let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
+                let deadline =
+                    timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
                 while state.task_ids.len() >= self.maxsize {
                     if !block {
                         return Ok(false);
@@ -138,7 +139,8 @@ impl PyPriorityTaskQueue {
             let mut state = self.sync.state.lock();
 
             if block {
-                let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
+                let deadline =
+                    timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
 
                 loop {
                     if let Some(task_id) = pop_valid_task(&mut state) {

@@ -56,7 +56,7 @@ class ReadWriteLock:
     # 默认超时时间（秒）
     DEFAULT_TIMEOUT = 30.0
 
-    def __init__(self):
+    def __init__(self) -> None:
         """初始化读写锁"""
         self._read_ready = threading.Condition(threading.RLock())
         self._readers = 0
@@ -258,7 +258,7 @@ class ReadWriteLockContext:
             self._lock.acquire_read(timeout=self._timeout)
         return self
 
-    def __exit__(self, *args) -> None:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """
         释放锁
 
@@ -358,17 +358,21 @@ class ShardedTaskStatusWithExpiry:
                     expiry_time = end_time + self.ttl
                     heapq.heappush(self.expiry_heaps[shard_idx], (expiry_time, task_id))
 
-    def remove_status(self, task_id: str) -> None:
+    def remove_status(self, task_id: str) -> bool:
         """
         移除任务状态（线程安全）
 
         Args:
             task_id: 任务ID
+
+        Returns:
+            bool: 任务状态存在并被移除时返回 True，不存在时返回 False
         """
         shard_idx = self._get_shard_index(task_id)
         with ReadWriteLockContext(self.rw_locks[shard_idx], write=True):
-            self.shards[shard_idx].pop(task_id, None)
+            removed = self.shards[shard_idx].pop(task_id, None) is not None
             # 注意：堆中的条目会在清理时自动处理，不需要立即移除
+            return removed
 
     def cleanup_expired(self, max_cleanup: Optional[int] = None) -> int:
         """

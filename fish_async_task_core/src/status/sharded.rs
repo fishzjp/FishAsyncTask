@@ -26,7 +26,7 @@ impl ExpiryTimestamp {
 
 impl PartialEq for ExpiryTimestamp {
     fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()  // 使用 bits 比较 NaN
+        self.0.to_bits() == other.0.to_bits() // 使用 bits 比较 NaN
     }
 }
 
@@ -41,7 +41,9 @@ impl PartialOrd for ExpiryTimestamp {
 impl Ord for ExpiryTimestamp {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // 使用 bits 比较来处理 NaN
-        self.0.partial_cmp(&other.0).unwrap_or(std::cmp::Ordering::Equal)
+        self.0
+            .partial_cmp(&other.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
     }
 }
 
@@ -395,7 +397,9 @@ impl PyShardedTaskStatus {
                     break;
                 }
 
-                let Some((_, task_id)) = heap.pop() else { continue };
+                let Some((_, task_id)) = heap.pop() else {
+                    continue;
+                };
                 if shard.remove(&task_id).is_some() {
                     cleaned_count += 1;
                 }
@@ -552,20 +556,20 @@ impl PyShardedTaskStatus {
             // 收集所有任务并按 submit_time/end_time 排序
             let mut tasks_with_time: Vec<(f64, String)> = shard
                 .iter()
-                .filter_map(|entry| {
+                .map(|entry| {
                     let (task_id, status) = entry.pair();
-                    let time_key = status.end_time
+                    let time_key = status
+                        .end_time
                         .or(status.start_time)
                         .or(status.submit_time)
                         .unwrap_or(0.0);
-                    Some((time_key, task_id.clone()))
+                    (time_key, task_id.clone())
                 })
                 .collect();
 
             // 按时间升序排序（最旧的在前）
-            tasks_with_time.sort_by(|a, b| {
-                a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-            });
+            tasks_with_time
+                .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
             // 清理最旧的任务
             let need_cleanup = (cleanup_count - cleaned).min(tasks_with_time.len());

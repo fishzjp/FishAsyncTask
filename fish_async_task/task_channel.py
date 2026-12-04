@@ -84,9 +84,7 @@ class TaskChannel:
                 self._payloads.pop(task_id, None)
             raise
 
-    def get(
-        self, block: bool = True, timeout: Optional[float] = None
-    ) -> Optional[TaskTuple]:
+    def get(self, block: bool = True, timeout: Optional[float] = None) -> Optional[TaskTuple]:
         """
         获取最高优先级任务
 
@@ -119,9 +117,7 @@ class TaskChannel:
         """queue.Queue 兼容接口；item 为 None 时入队关闭哨兵"""
         if item is None:
             # 哨兵 id 必须唯一：底层 task_ids 为集合，重复 id 会少计 qsize
-            self._queue.put(
-                _SENTINEL_PREFIX + uuid.uuid4().hex, _SHUTDOWN_PRIORITY, block=False
-            )
+            self._queue.put(_SENTINEL_PREFIX + uuid.uuid4().hex, _SHUTDOWN_PRIORITY, block=False)
         else:
             self.put_task(item, block=False)
 

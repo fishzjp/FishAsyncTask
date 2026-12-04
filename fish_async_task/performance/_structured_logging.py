@@ -44,7 +44,7 @@ class StructuredLogger:
     def _format_message(
         self,
         message: str,
-        extra_context: Dict[str, Any] = None,
+        extra_context: Optional[Dict[str, Any]] = None,
         include_timestamp: bool = True,
     ) -> str:
         """
@@ -64,7 +64,7 @@ class StructuredLogger:
         if extra_context:
             context.update(extra_context)
 
-        log_data = {}
+        log_data: Dict[str, Any] = {}
 
         if include_timestamp:
             log_data["timestamp"] = datetime.now().isoformat()
@@ -114,7 +114,7 @@ class StructuredLogger:
         self,
         message: str,
         exception: Exception,
-        context: Dict[str, Any] = None,
+        context: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
         记录异常信息
@@ -177,7 +177,7 @@ class ContextLogger:
     def __enter__(self) -> "ContextLogger":
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.pop_context()
 
     def debug(self, message: str, **kwargs: Any) -> None:

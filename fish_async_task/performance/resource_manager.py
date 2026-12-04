@@ -63,7 +63,7 @@ class TaskResourceManager:
 
     def __init__(
         self,
-        logger: logging.Logger = None,
+        logger: Optional[logging.Logger] = None,
         max_tracked: int = MAX_TRACKED_RESOURCES,
     ):
         """
@@ -356,7 +356,7 @@ class TimeoutTaskTracker:
 
     def __init__(
         self,
-        logger: logging.Logger = None,
+        logger: Optional[logging.Logger] = None,
         max_tracked: int = 1000,
         task_expiry: int = DEFAULT_TASK_EXPIRY,
     ):
@@ -379,7 +379,7 @@ class TimeoutTaskTracker:
         self,
         task_id: str,
         thread: threading.Thread,
-        submit_time: float = None,
+        submit_time: Optional[float] = None,
     ) -> None:
         """
         跟踪超时任务

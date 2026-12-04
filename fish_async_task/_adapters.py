@@ -6,7 +6,7 @@ Python/Rust 统一适配器
 """
 
 import queue as _stdlib_queue
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 from .types import TaskStatusDict
 
@@ -67,7 +67,9 @@ class ShardedTaskStatusAdapter:
         """获取任务状态"""
         raise NotImplementedError
 
-    def update_status(self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None) -> None:
+    def update_status(
+        self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None
+    ) -> None:
         """更新任务状态"""
         raise NotImplementedError
 
@@ -109,9 +111,11 @@ class _RustShardedTaskStatusAdapter(ShardedTaskStatusAdapter):
 
     def get_status(self, task_id: str) -> Optional[TaskStatusDict]:
         # Rust 直接返回正确格式的字典，无需二次转换
-        return self._rust.get_status(task_id)
+        return cast("Optional[TaskStatusDict]", self._rust.get_status(task_id))
 
-    def update_status(self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None) -> None:
+    def update_status(
+        self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None
+    ) -> None:
         # 当需要 result 或 error 字段时，使用完整 update_status 方法
         # 其他情况使用高性能 update_status_fast 方法
         # current_status 参数被忽略（Rust 实现内部处理状态合并）
@@ -130,32 +134,32 @@ class _RustShardedTaskStatusAdapter(ShardedTaskStatusAdapter):
             )
 
     def remove_status(self, task_id: str) -> bool:
-        return self._rust.remove_status(task_id)
+        return cast(bool, self._rust.remove_status(task_id))
 
     def cleanup_expired(self, max_cleanup: Optional[int] = None) -> int:
         """清理过期任务"""
-        return self._rust.cleanup_expired(max_cleanup)
+        return cast(int, self._rust.cleanup_expired(max_cleanup))
 
     def get_total_count(self) -> int:
-        return self._rust.get_total_count()
+        return cast(int, self._rust.get_total_count())
 
     def clear_all(self) -> None:
         self._rust.clear_all()
 
     def enforce_max_count(self, max_count: int) -> int:
         """强制执行最大任务数量限制"""
-        return self._rust.enforce_max_count(max_count)
+        return cast(int, self._rust.enforce_max_count(max_count))
 
     def resize_shards(self, new_shard_count: int) -> bool:
         """动态调整分片数量"""
         # Rust 实现不支持动态调整分片数量（需要重新创建实例）
         # 调用 Rust 方法会返回 false
-        return self._rust.resize_shards(new_shard_count)
+        return cast(bool, self._rust.resize_shards(new_shard_count))
 
     @property
     def shard_count(self) -> int:
         """获取当前分片数量"""
-        return self._rust.get_shard_count()
+        return cast(int, self._rust.get_shard_count())
 
 
 class _PythonShardedTaskStatusAdapter(ShardedTaskStatusAdapter):
@@ -167,7 +171,9 @@ class _PythonShardedTaskStatusAdapter(ShardedTaskStatusAdapter):
     def get_status(self, task_id: str) -> Optional[TaskStatusDict]:
         return self._inner.get_status(task_id)
 
-    def update_status(self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None) -> None:
+    def update_status(
+        self, task_id: str, status: TaskStatusDict, current_status: Optional[TaskStatusDict] = None
+    ) -> None:
         self._inner.update_status(task_id, status, current_status)
 
     def remove_status(self, task_id: str) -> bool:
@@ -266,16 +272,16 @@ class _RustPriorityTaskQueueAdapter(PriorityTaskQueueAdapter):
         task_id = self._rust.get(block, timeout)
         if task_id is None:
             raise _stdlib_queue.Empty()
-        return task_id
+        return cast(str, task_id)
 
     def qsize(self) -> int:
-        return self._rust.qsize()
+        return cast(int, self._rust.qsize())
 
     def empty(self) -> bool:
-        return self._rust.empty()
+        return cast(bool, self._rust.empty())
 
     def full(self) -> bool:
-        return self._rust.full()
+        return cast(bool, self._rust.full())
 
     def clear(self) -> None:
         self._rust.clear()

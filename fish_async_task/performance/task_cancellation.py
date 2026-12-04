@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 class CancelEvent:
     """取消事件 - 用于协作式任务取消"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """初始化取消事件"""
         self._cancelled = threading.Event()
 
@@ -56,7 +56,7 @@ class CancellableTask:
         task_id: str,
         func: Callable[..., Any],
         args: tuple = (),
-        kwargs: dict = None,
+        kwargs: Optional[dict] = None,
     ):
         """
         初始化可取消任务
@@ -72,8 +72,8 @@ class CancellableTask:
         self.args = args
         self.kwargs = kwargs or {}
         self.cancel_event = CancelEvent()
-        self._result = None
-        self._exception = None
+        self._result: Optional[Any] = None
+        self._exception: Optional[Exception] = None
         self._completed = threading.Event()
         self._started = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -171,7 +171,7 @@ class CancellableTask:
 class TaskCancellationManager:
     """任务取消管理器"""
 
-    def __init__(self, logger: logging.Logger = None):
+    def __init__(self, logger: Optional[logging.Logger] = None):
         """
         初始化任务取消管理器
 
@@ -188,7 +188,7 @@ class TaskCancellationManager:
         task_id: str,
         func: Callable[..., Any],
         args: tuple = (),
-        kwargs: dict = None,
+        kwargs: Optional[dict] = None,
     ) -> CancelEvent:
         """
         注册可取消任务
@@ -353,7 +353,7 @@ class TaskCancellationManager:
 
 def create_cancellable_task(
     func: Callable[..., Any],
-    cancel_event: CancelEvent = None,
+    cancel_event: Optional[CancelEvent] = None,
     *args: Any,
     **kwargs: Any,
 ) -> Callable[[], Any]:
@@ -370,7 +370,7 @@ def create_cancellable_task(
         Callable[[], Any]: 包装后的任务函数
     """
 
-    def wrapper():
+    def wrapper() -> Any:
         if cancel_event and cancel_event.is_cancelled():
             return None
 

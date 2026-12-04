@@ -214,7 +214,7 @@ class PriorityTaskManager:
 
     def __init__(
         self,
-        logger: logging.Logger = None,
+        logger: Optional[logging.Logger] = None,
         maxsize: int = 1000,
     ):
         """
@@ -235,7 +235,7 @@ class PriorityTaskManager:
         priority: int = 5,
         task_id: Optional[str] = None,
         args: tuple = (),
-        kwargs: dict = None,
+        kwargs: Optional[dict] = None,
     ) -> str:
         """
         提交带优先级的任务
@@ -339,7 +339,7 @@ class PriorityTaskManager:
 class TaskDependencyManager:
     """任务依赖管理器"""
 
-    def __init__(self, logger: logging.Logger = None):
+    def __init__(self, logger: Optional[logging.Logger] = None):
         """
         初始化任务依赖管理器
 
