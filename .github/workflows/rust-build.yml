@@ -62,7 +62,8 @@ jobs:
         else
           uv pip install maturin
         fi
-        uv pip install -e .
+        # [dev] 提供 pytest 等测试依赖（Run Python tests 步骤需要）
+        uv pip install -e ".[dev]"
 
     - name: Build Rust extension
       shell: bash
