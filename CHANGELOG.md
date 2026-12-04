@@ -5,6 +5,19 @@
 ## [Unreleased]
 
 ### 新增
+- `TaskManager.get_future(task_id) -> TaskFuture`：返回任务句柄——标准库
+  `concurrent.futures.Future` 的薄子类，支持 `result() / exception() /
+  add_done_callback() / cancelled()`，并从包顶层导出 `TaskFuture` 供
+  isinstance/注解使用。任务完成时即时唤醒等待者（事件驱动，非轮询，
+  worker 完成路径同步回填）；句柄注册惰性发生——任务完成前无人请求
+  句柄则全程零 Future 分配。配套：
+  - `TaskFuture.cancel()` 委托 `TaskManager.cancel_task`（返回值透传），
+    句柄取消与任务取消语义不分叉
+  - 失败任务 `result()` 重抛原始异常（G4 口径）；仅字符串错误的任务
+    （如被中断）回退 `RuntimeError("任务 {id} 执行失败: {error}")`
+  - 已知边界：任务函数抛 `SystemExit` 时不落任何状态，等待句柄保持
+    pending 直至超时（与既有 `get_task_result` 行为一致）；
+    `future.running()` 在任务终态前恒为 False（未接线 running 态）
 - `TaskManager.cancel_task(task_id) -> bool`：取消尚未开始执行的任务，
   语义对齐 `concurrent.futures.Future.cancel()`——待命中返回 True 并
   立即写入 cancelled 终态（worker 出队侧原子认领丢弃，保证不执行）；
@@ -27,6 +40,11 @@
   退出时自动调用 `shutdown()`
 
 ### 行为变更
+- `get_task_result` 对未完成任务的等待由 sleep 轮询改为事件驱动
+  （Future 条件变量唤醒，完成即返回）；`poll_interval` 参数保留并继续
+  校验 >0，但已废弃、不再影响等待行为。首查即终态的快路径行为不变。
+  等待路径返回前排空状态批量缓冲，保持轮询时代的历史不变量——
+  等待返回 ⇒ 任务终态已可经 `get_task_status` 查询
 - `priority` 成为 `submit_task` 的保留关键字参数，不再透传给任务函数；
   任务函数如需同名参数请改名
 - `TaskManager.task_queue` 属性类型由 `queue.Queue` 变为 `TaskChannel`

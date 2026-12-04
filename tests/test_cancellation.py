@@ -42,10 +42,43 @@ def _wait_for_status(manager, task_id, expected, timeout=5.0):
     )
 
 
+@pytest.fixture
+def bounded_pool(monkeypatch):
+    """固定 worker 池为 4（min=max，无扩容）
+
+    默认池 min=1、max≈核数×4：仅发现 pending 受害任务并不能保证它仍待命——
+    自适应扩容可能在发现与 cancel 之间把它派发出去（间歇翻红根因）。
+    固定池后 pending 状态不可逆（无空闲 worker 就不会派发），
+    使 cancel 待命任务的断言确定性成立。必须在创建 manager 前生效。
+    """
+    monkeypatch.setattr(TaskManagerClass, "CPU_MULTIPLIER", 0)
+    monkeypatch.setattr(TaskManagerClass, "DEFAULT_MIN_WORKERS", 4)
+    yield
+
+
+def _wait_pool_saturated(manager, task_ids, expected_running=4, timeout=10.0):
+    """等待池饱和：expected_running 个 blocker 同时 running（无空闲 worker）
+
+    之后提交的任务稳定处于 pending，直到 barrier 放行。轮询读会排空
+    状态管道，因此 running 计数读到的是已落库状态。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        running = 0
+        for tid in task_ids:
+            status = manager.get_task_status(tid)
+            if status is not None and status["status"] == "running":
+                running += 1
+        if running >= expected_running:
+            return
+        time.sleep(0.02)
+    pytest.fail(f"{timeout}s 内未达到池饱和（需 {expected_running} 个 running）")
+
+
 class TestCancelPendingTask:
     """验收 1：取消待命任务"""
 
-    def test_cancel_pending_returns_true_and_prevents_execution(self):
+    def test_cancel_pending_returns_true_and_prevents_execution(self, bounded_pool):
         manager = TaskManager()
         try:
             barrier = threading.Event()
@@ -60,6 +93,10 @@ class TestCancelPendingTask:
             task_ids = [
                 manager.submit_task(blocking_task, f"task-{i}") for i in range(8)
             ]
+
+            # 先证池饱和（4 runner 全阻塞），再找待命任务——否则发现与
+            # cancel 之间可能被扩容派发（间歇翻红根因）
+            _wait_pool_saturated(manager, task_ids)
 
             # 等待至少一个任务处于待命状态（runner 全部阻塞）
             deadline = time.monotonic() + 10.0
@@ -149,7 +186,7 @@ class TestCancelTerminalAndUnknown:
 class TestCancelDequeueRace:
     """验收 5：满载 runner 下 cancel 后出队 → 墓碑命中被丢弃"""
 
-    def test_cancelled_task_discarded_on_dequeue(self):
+    def test_cancelled_task_discarded_on_dequeue(self, bounded_pool):
         manager = TaskManager()
         try:
             barrier = threading.Event()
@@ -165,6 +202,10 @@ class TestCancelDequeueRace:
             task_ids = [
                 manager.submit_task(blocking_task, f"task-{i}") for i in range(10)
             ]
+
+            # 先证池饱和（4 runner 全阻塞），再找待命任务——否则发现与
+            # cancel 之间可能被扩容派发（间歇翻红根因）
+            _wait_pool_saturated(manager, task_ids)
 
             # 等待出现待命任务（runner 全部阻塞）
             deadline = time.monotonic() + 10.0

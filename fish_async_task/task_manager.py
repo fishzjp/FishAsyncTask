@@ -11,13 +11,14 @@ import queue
 import threading
 import time
 import uuid
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, Future, InvalidStateError
+from concurrent.futures import TimeoutError as _FutureTimeoutError
 from typing import Any, Callable, Dict, List, Optional
 
 from .cleanup import CleanupThreadManager
 from .config import ConfigLoader
 from .task_channel import _SHUTDOWN_PRIORITY, TaskChannel
-from .task_status import TaskStatusManager
+from .task_status import TaskFuture, TaskStatusManager
 from .types import TaskStatusDict, TaskTuple
 from .worker import TaskExecutor, WorkerManager
 
@@ -208,7 +209,11 @@ class TaskManager:
             self.status_manager.update_task_status,
             exception_registry=self.status_manager.exception_registry,
             pending_cancel_registry=self.status_manager.pending_cancel_registry,
+            future_registry=self.status_manager.future_registry,
         )
+        # 句柄取消委托：TaskFuture.cancel → cancel_task（构造期一次性接线，
+        # 早于任何 get_future 可调用时机）
+        self.status_manager.future_registry.bind(self.cancel_task)
 
         self.worker_manager = WorkerManager(
             self.logger,
@@ -462,6 +467,18 @@ class TaskManager:
             ...         print(f"结果: {status.get('result')}")
         """
         # 刷新待处理的批量更新，确保返回最新状态
+        self._flush_status_pipeline()
+        return self.status_manager.get_task_status(task_id)
+
+    def _flush_status_pipeline(self) -> None:
+        """排空状态管道（executor 批量缓冲 + status_manager 批量缓冲）
+
+        使所有已入缓冲的状态更新落库。get_task_status 每次读取前调用；
+        事件驱动等待路径（get_task_result）在返回前调用，恢复轮询时代
+        的历史不变量——等待返回 ⇒ 终态已落库（worker 在状态入缓冲后
+        即时 resolve Future，等待者可能早于状态落库返回；不排空则缓冲
+        中的终态更新会在 clear_task_status 之后迟到落库）。
+        """
         if hasattr(self.task_executor, "flush_pending_updates"):
             self.task_executor.flush_pending_updates()
         if (
@@ -469,7 +486,6 @@ class TaskManager:
             and self.status_manager._batch_updater is not None
         ):
             self.status_manager._batch_updater.force_flush()
-        return self.status_manager.get_task_status(task_id)
 
     def clear_task_status(self, task_id: Optional[str] = None) -> None:
         """
@@ -486,6 +502,88 @@ class TaskManager:
         """
         self.status_manager.clear_task_status(task_id)
 
+    def _resolve_registered_future(
+        self, task_id: str, status: TaskStatusDict
+    ) -> None:
+        """按终态状态记录回填已登记句柄（registry pop 即唯一回填点，
+        与 worker 完成路径的回填天然互斥；pop 落空即对方已回填）"""
+        task_status = status["status"]
+        if task_status == "completed":
+            self.status_manager.future_registry.resolve(task_id, status.get("result"))
+        elif task_status == "cancelled":
+            self.status_manager.future_registry.resolve_cancelled(task_id)
+        elif task_status == "failed":
+            exc = self.status_manager.exception_registry.peek(task_id)
+            if exc is None:
+                error = status.get("error")
+                self.status_manager.future_registry.resolve_exception(task_id, error)
+            else:
+                self.status_manager.future_registry.resolve_exception(task_id, exc)
+
+    def get_future(self, task_id: str) -> TaskFuture:
+        """
+        获取任务句柄（concurrent.futures.Future 子类）
+
+        事件驱动完成通知的入口：任务完成时句柄即时回填（不等批量
+        状态刷新），result() 等待零轮询；add_done_callback 注册完成
+        回调。任务未完成前多次调用共享同一句柄。
+
+        句柄取消与任务取消不分叉：TaskFuture.cancel() 委托
+        cancel_task——待命任务真正阻止执行并返回 True，已运行/终态
+        返回 False，与 concurrent.futures.Future.cancel 语义一致。
+
+        Args:
+            task_id: 任务ID（由 submit_task 返回的字符串）
+
+        Returns:
+            TaskFuture: 任务句柄（concurrent.futures.Future 子类，
+                可与 as_completed/wait 等生态组合子直接混用）
+
+        Raises:
+            ValueError: task_id 对应的任务不存在（从未提交或状态已被清理）
+
+        Note:
+            - future.running() 在终态前恒为 False（未接线
+              set_running_or_notify_cancel）；判断执行状态请用
+              get_task_status
+            - 任务失败时 future.result()/exception() 给出原始异常
+              对象（类型与消息保真，__traceback__ 已剥离）；
+              仅字符串错误（如任务被中断）回退 RuntimeError
+            - SystemExit 退出的任务不落终态，句柄保持未决
+
+        Example:
+            >>> future = manager.get_future(task_id)
+            >>> future.add_done_callback(lambda f: print("done"))
+            >>> result = future.result(timeout=10)
+        """
+        status = self.get_task_status(task_id)
+        if status is None:
+            raise ValueError(f"任务 {task_id} 不存在（从未提交或状态已被清理）")
+
+        if status["status"] in ("completed", "failed", "cancelled"):
+            # 已终态：直接构造已回填句柄（无在飞等待者，不入注册表）
+            future = self.status_manager.future_registry.new_future(task_id)
+            task_status = status["status"]
+            if task_status == "completed":
+                future.set_result(status.get("result"))
+            elif task_status == "cancelled":
+                Future.cancel(future)
+            else:
+                exc = self.status_manager.exception_registry.peek(task_id)
+                if exc is None:
+                    exc = RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
+                future.set_exception(exc)
+            return future
+
+        # 未终态：登记等待者 → 复查状态，闭合 register-完成 竞态窗口
+        #（worker 在首查与登记之间完成且无回填对象 → 复查按终态回填；
+        # worker 稍后回填则本侧 pop 落空，双重回填不可能）
+        future = self.status_manager.future_registry.register(task_id)
+        current = self.get_task_status(task_id)
+        if current is not None and current["status"] in ("completed", "failed", "cancelled"):
+            self._resolve_registered_future(task_id, current)
+        return future
+
     def get_task_result(
         self,
         task_id: str,
@@ -495,15 +593,17 @@ class TaskManager:
         """
         阻塞等待任务完成并返回其结果
 
-        内部轮询任务状态，直到任务进入终态（completed / failed / cancelled）。
-        任务成功时返回其结果；任务失败时重抛任务函数抛出的原始异常
-        （类型与消息保真）；原始异常已被清理时回退抛出 RuntimeError。
-        此方法是线程安全的，可以在多个线程中并发调用。
+        首查即为终态时直接返回/抛出（零额外分配）；任务尚未完成时
+        转为事件驱动等待（Future Condition notify，完成即时唤醒，
+        零轮询）。任务成功时返回其结果；任务失败时重抛任务函数抛出
+        的原始异常（类型与消息保真）；此方法是线程安全的，可以在
+        多个线程中并发调用。
 
         Args:
             task_id: 任务ID（由 submit_task 返回的字符串）
             timeout: 最长等待时间（秒）。None 表示一直等待。默认为 None。
-            poll_interval: 状态轮询间隔（秒），必须大于 0。默认为 0.05。
+            poll_interval: 已废弃（事件驱动后不再轮询），仅为向后兼容
+                保留；仍校验必须大于 0。
 
         Returns:
             Any: 任务执行结果（与任务函数的返回值一致）
@@ -511,12 +611,14 @@ class TaskManager:
         Raises:
             ValueError: task_id 对应的任务不存在（从未提交或状态已被清理），
                 或 poll_interval <= 0
-            TimeoutError: 在 timeout 时间内任务未完成
+            TimeoutError: 在 timeout 时间内任务未完成（内建 TimeoutError）
             CancelledError: 任务已被 cancel_task 取消
                 （concurrent.futures.CancelledError，BaseException 子类——
                 不会被 except Exception 捕获，与 Future.result() 口径一致）
             BaseException: 任务失败时重抛任务函数抛出的原始异常
-                （类型与消息保真；异常的 __traceback__ 已剥离）
+                （类型与消息保真；异常的 __traceback__ 已剥离；
+                任务自身抛出的 TimeoutError/CancelledError 原样重抛，
+                不与等待超时/取消信号混淆）
             RuntimeError: 任务失败且原始异常已被清理（clear_task_status
                 或注册表容量淘汰）时的回退行为，异常信息附在消息中
 
@@ -527,27 +629,45 @@ class TaskManager:
         if poll_interval <= 0:
             raise ValueError(f"poll_interval 必须大于 0，当前为 {poll_interval}")
 
-        deadline = None if timeout is None else time.monotonic() + timeout
         status = self.get_task_status(task_id)
         if status is None:
             raise ValueError(f"任务 {task_id} 不存在（从未提交或状态已被清理）")
 
-        while True:
-            if status is not None:
-                task_status = status["status"]
-                if task_status == "completed":
-                    return status.get("result")
-                if task_status == "cancelled":
-                    raise CancelledError(f"任务 {task_id} 已被取消")
-                if task_status == "failed":
-                    exc = self.status_manager.exception_registry.peek(task_id)
-                    if exc is not None:
-                        raise exc
-                    raise RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(f"等待任务 {task_id} 完成超时（timeout={timeout}s）")
-            time.sleep(poll_interval)
-            status = self.get_task_status(task_id)
+        # 首查快路径：已终态直接返回（与历史轮询首查行为逐字一致，
+        # 微任务往返延迟路径零新增分配）
+        task_status = status["status"]
+        if task_status == "completed":
+            return status.get("result")
+        if task_status == "cancelled":
+            raise CancelledError(f"任务 {task_id} 已被取消")
+        if task_status == "failed":
+            exc = self.status_manager.exception_registry.peek(task_id)
+            if exc is not None:
+                raise exc
+            raise RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
+
+        # 未终态：事件驱动等待（完成即时唤醒，不再 sleep 轮询）
+        future = self.get_future(task_id)
+        try:
+            return future.result(timeout=timeout)
+        except CancelledError:
+            if future.cancelled():
+                raise CancelledError(f"任务 {task_id} 已被取消") from None
+            raise  # 任务自身抛出的 CancelledError（失败路径），原样重抛
+        except _FutureTimeoutError as e:
+            # 3.11+ 任务自身 TimeoutError 与句柄超时同类，按句柄状态甄别
+            if future.done() and not future.cancelled():
+                raise
+            raise TimeoutError(
+                f"等待任务 {task_id} 完成超时（timeout={timeout}s）"
+            ) from e
+        except Exception:
+            raise  # 任务原始异常（类型与消息保真）原样重抛
+        finally:
+            # 历史不变量：等待返回 ⇒ 终态已落库（轮询时代每次轮询隐式
+            # flush；事件驱动后由本调用点兜底排空，防止缓冲中的终态
+            # 更新在 clear_task_status 之后迟到落库）
+            self._flush_status_pipeline()
 
     def cancel_task(self, task_id: str) -> bool:
         """
@@ -598,6 +718,8 @@ class TaskManager:
         # 保证本方法返回后 get_task_status 立即可见 cancelled
         self.status_manager.discard_task_status(task_id)
         self.status_manager.update_task_status_immediate(task_id, "cancelled", end_time=time.time())
+        # 即时终结在飞等待句柄（Future 等待者以 CancelledError 唤醒）
+        self.status_manager.future_registry.resolve_cancelled(task_id)
         self.logger.info(f"任务 {task_id} 已取消（待命中）")
         return True
 
