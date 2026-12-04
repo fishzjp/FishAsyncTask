@@ -32,6 +32,8 @@
 - 📊 **任务状态追踪**：按任务 ID 查询执行状态，`get_task_result` 阻塞等待结果（支持超时）
 - 🎯 **Future 句柄**：`get_future` 返回标准库 `Future` 子类，支持
   `add_done_callback` / `exception()` 等生态接口，完成即时唤醒（事件驱动）
+- 📦 **批量等待**：`wait` / `as_completed` 按任务 ID 批量等待，
+  事件驱动、零轮询，语义对齐 `concurrent.futures`
 - 🧹 **自动清理**：自动清理过期的任务状态记录（TTL 可调）
 - 🔒 **线程安全**：核心数据结构并发安全
 - 🧰 **上下文管理器**：`with TaskManager() as manager:` 自动清理资源
@@ -179,6 +181,20 @@ result = future.result(timeout=10)  # 失败重抛任务自身异常
 # 句柄 cancel 与任务取消语义一致（待命→True 并取消任务）
 future.cancel()
 ```
+
+批量等待直接用任务 ID（同样事件驱动，无需取句柄）：
+
+```python
+# 等待一批任务到达终态，返回 (已完成ID集合, 未完成ID集合)
+done, not_done = task_manager.wait(task_ids, timeout=10)
+
+# 按完成顺序逐个消费
+for task_id in task_manager.as_completed(task_ids, timeout=10):
+    print(task_id, task_manager.get_task_result(task_id))
+```
+
+需要 `FIRST_COMPLETED` / `FIRST_EXCEPTION` 等返回时机，或对单个句柄
+做更细的控制时，可直接把 `get_future` 句柄交给标准库组合子使用。
 
 ### 阻塞模式提交任务
 
