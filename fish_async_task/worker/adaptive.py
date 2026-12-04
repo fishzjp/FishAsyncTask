@@ -7,7 +7,7 @@
 import logging
 import time
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, Optional
 
 
 class CPUMonitor:
@@ -22,12 +22,24 @@ class CPUMonitor:
         初始化CPU监控器
 
         Args:
-            sample_interval: 每次采样的时间间隔（秒）
-            sample_count: 采样次数，用于计算平均CPU使用率
+            sample_interval: 保留参数（兼容既有配置）；非阻塞采样以
+                调用方的检查节拍为实际采样间隔
+            sample_count: 滑动窗口内参与平均的采样个数
         """
         self.sample_interval = sample_interval
         self.sample_count = sample_count
         self._psutil_available = self._check_psutil()
+        self._recent_samples: Deque[float] = deque(maxlen=self.sample_count)
+        if self._psutil_available:
+            try:
+                import psutil
+
+                # 预热基线：interval=None 的首次调用返回自进程启动以来
+                # 的累计读数，丢弃之；此后每次调用都是最近一个采样窗
+                # 的增量，可直接进入滑动窗口
+                psutil.cpu_percent(interval=None)
+            except Exception:
+                pass
 
     def _check_psutil(self) -> bool:
         """
@@ -49,6 +61,13 @@ class CPUMonitor:
 
         如果psutil不可用，返回None。
 
+        非阻塞采样：psutil.cpu_percent(interval=None) 立即返回自上次
+        调用以来的平均使用率，由调用方的检查节拍充当采样间隔，读数
+        进入滑动窗口取均值。此前的阻塞式采样（interval>0）会在扩容
+        检查持有 threads_lock 期间串行阻塞最多
+        sample_interval * sample_count 秒，直接拖慢突发期的扩容节奏，
+        因此不再使用。
+
         Returns:
             float: CPU使用率（0.0-1.0），如果不可用则返回None
         """
@@ -58,14 +77,9 @@ class CPUMonitor:
         try:
             import psutil
 
-            # 采样多次计算平均CPU使用率
-            cpu_percentages: List[float] = []
-            for _ in range(self.sample_count):
-                cpu_percent = psutil.cpu_percent(interval=self.sample_interval)
-                cpu_percentages.append(float(cpu_percent))
-
-            # 返回平均CPU使用率
-            avg_cpu = sum(cpu_percentages) / len(cpu_percentages)
+            percent = psutil.cpu_percent(interval=None)
+            self._recent_samples.append(float(percent))
+            avg_cpu = sum(self._recent_samples) / len(self._recent_samples)
             return avg_cpu / 100.0  # 转换为0.0-1.0范围
         except Exception:
             # 如果获取失败，返回None
@@ -187,7 +201,11 @@ class AdaptiveWorkerManager:
             return False
 
         # 条件2: 检查扩容冷却期
-        if now - self._last_scale_up < self.scale_up_cooldown:
+        # 队列积压超过高阈值时豁免冷却：突发负载必须尽快扩容，
+        # 检查节拍（默认 100ms）与单次扩容批量上限已足以限制扩容速率；
+        # 冷却期只用于保护 CPU 路径与轻度积压场景，避免线程反复启停
+        heavy_backlog = queue_size > self.queue_threshold_high
+        if not heavy_backlog and now - self._last_scale_up < self.scale_up_cooldown:
             return False
 
         # 条件3: 队列积压检查
