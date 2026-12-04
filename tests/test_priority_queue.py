@@ -177,17 +177,30 @@ class TestPriorityTaskQueue:
         queue.put(PrioritizedTask(1, "task1", lambda: None, (), {}, time.time()))
         queue.put(PrioritizedTask(1, "task2", lambda: None, (), {}, time.time()))
 
-        # 队列已满，添加应该阻塞
+        # 队列已满，添加应该阻塞并最终超时
+        finished = threading.Event()
+        put_result = []
+
         def add_task():
-            task3 = PrioritizedTask(1, "task3", lambda: None, (), {}, time.time())
-            queue.put(task3, block=True, timeout=0.1)
+            try:
+                task3 = PrioritizedTask(1, "task3", lambda: None, (), {}, time.time())
+                queue.put(task3, block=True, timeout=0.1)
+                put_result.append("succeeded")
+            except stdlib_queue.Full:
+                put_result.append("full")
+            finally:
+                finished.set()
 
         thread = threading.Thread(target=add_task)
         thread.start()
-        thread.join(timeout=0.3)
 
-        # 线程应该已完成（超时）
-        assert not thread.is_alive()
+        # 用充裕的事件等待代替紧 join 断言：满载 CI 上线程调度延迟
+        # 可能远超 0.3s，紧断言会随机翻红（Windows runner 实测触发）
+        assert finished.wait(timeout=5.0)
+
+        # 语义断言：put 必须以 Full 超时告终，而不是悄悄成功
+        assert put_result == ["full"]
+        assert not queue.empty()
 
     def test_put_with_timeout_success(self):
         """测试带超时的添加成功"""
@@ -208,23 +221,33 @@ class TestPriorityTaskQueue:
         # 移除第一个任务
         queue.get(block=False)
 
-        thread.join(timeout=0.3)
-        assert added.is_set()
+        # 事件等待代替紧 join：线程调度延迟不再影响判定
+        assert added.wait(timeout=5.0)
+        thread.join(timeout=1.0)
 
     def test_get_with_timeout_blocks(self):
         """测试带超时的阻塞获取"""
         queue = PriorityTaskQueue()
 
+        finished = threading.Event()
+        get_result = []
+
         def get_task():
-            task = queue.get(block=True, timeout=0.1)
-            return task
+            try:
+                task = queue.get(block=True, timeout=0.1)
+                get_result.append(f"got:{task.task_id}")
+            except stdlib_queue.Empty:
+                get_result.append("empty")
+            finally:
+                finished.set()
 
         thread = threading.Thread(target=get_task)
         thread.start()
-        thread.join(timeout=0.3)
 
-        # 线程应该已完成（超时）
-        assert not thread.is_alive()
+        assert finished.wait(timeout=5.0)
+
+        # 语义断言：get 必须以 Empty 超时告终
+        assert get_result == ["empty"]
 
     def test_get_with_timeout_success(self):
         """测试带超时的获取成功"""
@@ -242,8 +265,8 @@ class TestPriorityTaskQueue:
         time.sleep(0.1)
         queue.put(PrioritizedTask(1, "task1", lambda: None, (), {}, time.time()))
 
-        thread.join(timeout=0.3)
-        assert retrieved.is_set()
+        assert retrieved.wait(timeout=5.0)
+        thread.join(timeout=1.0)
 
     def test_concurrent_operations(self):
         """测试并发操作"""

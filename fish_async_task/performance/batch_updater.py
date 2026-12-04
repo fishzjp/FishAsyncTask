@@ -199,6 +199,26 @@ class BatchedStatusUpdater:
             # 直接写入底层存储
             self._underlying_store[task_id] = status
 
+    def discard(self, task_id: str) -> bool:
+        """
+        丢弃缓冲区中指定任务的未刷新更新
+
+        用于提交失败后的回滚：任务未能入队时，其在缓冲区中的 pending
+        更新必须被移除，否则延迟刷新会把一条永远不会达终态的状态记录
+        重新写入底层存储。
+
+        Args:
+            task_id: 任务 ID
+
+        Returns:
+            如果缓冲区中存在该任务的更新并已丢弃则返回 True
+
+        Thread-Safety:
+            线程安全
+        """
+        with self._queue_lock:
+            return self._buffer.pop(task_id, None) is not None
+
     def get_buffer_length(self) -> int:
         """
         获取当前缓冲区长度

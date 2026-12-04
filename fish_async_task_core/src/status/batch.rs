@@ -28,11 +28,11 @@ impl PyBatchedUpdater {
     }
 
     /// 批量更新状态
-    fn update_batch(&self, py: Python, items: Vec<(String, PyObject)>) -> PyResult<usize> {
-        py.allow_threads(|| {
+    fn update_batch(&self, py: Python, items: Vec<(String, Py<PyAny>)>) -> PyResult<usize> {
+        py.detach(|| {
             let mut count = 0;
             for (task_id, status_obj) in items {
-                let result = Python::with_gil(|py| -> PyResult<bool> {
+                let result = Python::attach(|py| -> PyResult<bool> {
                     let status_dict = status_obj.extract::<Bound<'_, PyDict>>(py)?;
 
                     let task_status = TaskStatusDict {

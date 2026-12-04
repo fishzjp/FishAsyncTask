@@ -6,7 +6,7 @@ use crate::types::TaskStatusDict;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,7 +109,7 @@ impl PyShardedTaskStatus {
     ///
     /// Returns:
     ///     任务状态字典，如果不存在返回 None
-    fn get_status(&self, py: Python, task_id: &str) -> PyResult<PyObject> {
+    fn get_status(&self, py: Python, task_id: &str) -> PyResult<Py<PyAny>> {
         let shard_idx = self._get_shard_index(task_id);
         let shard = &self.shards[shard_idx];
 
@@ -177,7 +177,7 @@ impl PyShardedTaskStatus {
         let is_failed = status_opt.as_deref() == Some("failed");
 
         // 在释放 GIL 后执行 Rust 操作
-        py.allow_threads(|| {
+        py.detach(|| {
             let shard = &self.shards[shard_idx];
 
             let task_status = TaskStatusDict {
@@ -231,7 +231,7 @@ impl PyShardedTaskStatus {
         let is_completed = status == "completed";
         let is_failed = status == "failed";
 
-        py.allow_threads(|| {
+        py.detach(|| {
             let shard = &self.shards[shard_idx];
 
             let task_status = TaskStatusDict {
@@ -301,7 +301,7 @@ impl PyShardedTaskStatus {
         }
 
         // 阶段 2: 释放 GIL 后执行批量 Rust 操作
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut count = 0;
             let ttl_secs = self.ttl.as_secs_f64();
 
@@ -436,14 +436,13 @@ impl PyShardedTaskStatus {
     ///
     /// Returns:
     ///     任务状态列表（与输入顺序相同，不存在的任务对应位置为 None）
-    #[allow(deprecated)]
-    fn get_status_batch(&self, py: Python, task_ids: Vec<String>) -> PyResult<PyObject> {
-        let results: PyResult<Vec<PyObject>> = task_ids
+    fn get_status_batch(&self, py: Python, task_ids: Vec<String>) -> PyResult<Py<PyAny>> {
+        let results: PyResult<Vec<Py<PyAny>>> = task_ids
             .into_iter()
             .map(|task_id| self.get_status(py, &task_id))
             .collect();
 
-        Ok(results?.into_py(py))
+        Ok(PyList::new(py, results?)?.unbind().into())
     }
 
     /// 批量更新状态
@@ -453,7 +452,7 @@ impl PyShardedTaskStatus {
     ///
     /// Returns:
     ///     成功更新的数量
-    fn update_status_batch(&self, py: Python, items: Vec<(String, PyObject)>) -> PyResult<usize> {
+    fn update_status_batch(&self, py: Python, items: Vec<(String, Py<PyAny>)>) -> PyResult<usize> {
         // 阶段 1: 在 GIL 下提取所有 Python 数据到 Rust 结构
         let mut extracted_items = Vec::with_capacity(items.len());
 
@@ -503,7 +502,7 @@ impl PyShardedTaskStatus {
         }
 
         // 阶段 2: 释放 GIL 后执行批量 Rust 操作
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut count = 0;
             let ttl_secs = self.ttl.as_secs_f64();
 

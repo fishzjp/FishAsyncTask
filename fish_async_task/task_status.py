@@ -963,6 +963,29 @@ class BatchedStatusUpdater:
                 self._flush()
             return pending_count
 
+    def discard(self, task_id: str) -> bool:
+        """
+        丢弃批量队列中指定任务的未刷新更新
+
+        用于提交失败后的回滚：任务未能入队时，其在批量队列中的 pending
+        更新必须被移除，否则延迟刷新会把一条永远不会达终态的状态记录
+        写入底层存储。
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            bool: 批量队列中是否存在该任务的更新并被丢弃
+        """
+        discarded = False
+        with self._batch_lock:
+            kept = [item for item in self._batch if item["task_id"] != task_id]
+            if len(kept) != len(self._batch):
+                discarded = True
+                self._batch.clear()
+                self._batch.extend(kept)
+        return discarded
+
     def get_pending_count(self) -> int:
         """
         获取当前待处理的更新数量
@@ -1257,6 +1280,26 @@ class TaskStatusManager:
             count = self.sharded_status.get_total_count()
             self.sharded_status.clear_all()
             self.logger.info(f"已清除所有任务状态记录（共 {count} 条）")
+
+    def discard_task_status(self, task_id: str) -> bool:
+        """
+        丢弃缓冲区中该任务的待刷新更新并移除其状态记录
+
+        供提交失败回滚使用：仅调用 clear_task_status 无法撤回仍停留在
+        批量缓冲区中的 pending 更新，延迟刷新会把状态记录重新写入，
+        留下一条永远不会达终态的幽灵记录。
+
+        Args:
+            task_id: 要丢弃的任务ID
+
+        Returns:
+            bool: 缓冲区中是否存在该任务的更新并被丢弃
+        """
+        discarded = False
+        if self._batch_updater is not None:
+            discarded = self._batch_updater.discard(task_id)
+        self.sharded_status.remove_status(task_id)
+        return discarded
 
     def cleanup_old_task_status(self) -> int:
         """

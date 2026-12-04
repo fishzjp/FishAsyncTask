@@ -1387,5 +1387,80 @@ def test_config_loader_invalid_adaptive_config():
             del os.environ["WORKER_QUEUE_THRESHOLD_HIGH"]
 
 
+def test_submit_records_pending_before_enqueue():
+    """回归：pending 状态必须先于入队写入。
+
+    若先入队后写状态，微任务可能在提交线程写入 pending 前已被工作线程
+    执行完毕，其 completed 更新反而先落地，迟到的 pending 会覆盖
+    completed，任务将永久停留在 pending（高并发微任务压测下约 1/2000
+    概率触发，竞品基准实测捕获）。
+    """
+    manager = TaskManager("order-regression")
+    original_put = manager.task_queue.put_task
+    original_update = manager.status_manager.update_task_status
+    try:
+        events = []
+
+        def spy_put(task, **kwargs):
+            events.append("put")
+            return original_put(task, **kwargs)
+
+        def spy_update(task_id, status, **kwargs):
+            events.append(f"status:{status}")
+            return original_update(task_id, status, **kwargs)
+
+        manager.task_queue.put_task = spy_put
+        manager.status_manager.update_task_status = spy_update
+
+        manager.submit_task(simple_task, 1)
+
+        assert "status:pending" in events
+        assert "put" in events
+        assert events.index("status:pending") < events.index("put")
+    finally:
+        manager.task_queue.put_task = original_put
+        manager.status_manager.update_task_status = original_update
+        manager.shutdown()
+        TaskManagerClass._instances.clear()
+
+
+def test_submit_full_rolls_back_pending_status():
+    """回归：入队失败必须回滚 pending 状态（含批量缓冲区中的记录）。
+
+    仅移除存储记录无法撤回仍停留在批量缓冲区中的 pending 更新，
+    延迟刷新会把一条永远不会达终态的幽灵 pending 记录重新写入。
+    """
+    manager = TaskManager("full-rollback-regression")
+    original_put = manager.task_queue.put_task
+    original_update = manager.status_manager.update_task_status
+    try:
+        seen_ids = []
+
+        def spy_update(task_id, status, **kwargs):
+            seen_ids.append(task_id)
+            return original_update(task_id, status, **kwargs)
+
+        manager.status_manager.update_task_status = spy_update
+
+        def always_full(task, **kwargs):
+            raise queue.Full()
+
+        manager.task_queue.put_task = always_full
+
+        with pytest.raises(TaskQueueFullError):
+            manager.submit_task(simple_task, 1)
+
+        assert seen_ids, "提交路径应先写入 pending 状态"
+
+        # 关闭批量更新（内部先刷新缓冲区）：记录不得复活
+        manager.status_manager.enable_batch_update(False)
+        assert manager.get_task_status(seen_ids[0]) is None
+    finally:
+        manager.task_queue.put_task = original_put
+        manager.status_manager.update_task_status = original_update
+        manager.shutdown()
+        TaskManagerClass._instances.clear()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
