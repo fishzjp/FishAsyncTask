@@ -261,6 +261,19 @@ class TaskCancellationManager:
         self._cancellable_tasks.pop(task_id, None)
         self._cancel_tokens.pop(task_id, None)
 
+    def get_task(self, task_id: str) -> Optional[CancellableTask]:
+        """
+        获取已注册的任务对象
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            Optional[CancellableTask]: 任务对象，未注册时返回 None
+        """
+        with self._lock:
+            return self._cancellable_tasks.get(task_id)
+
     def get_cancel_token(self, task_id: str) -> Optional[CancelEvent]:
         """
         获取任务的取消令牌
@@ -376,26 +389,20 @@ def check_cancelled_periodically(
     check_interval: int = 100,
 ) -> bool:
     """
-    周期性检查取消状态的辅助函数
+    检查取消状态的辅助函数
 
-    可以在长时间运行的任务中定期调用此函数来检查是否被取消。
+    在长时间运行的任务的操作循环中定期调用此函数来检查是否被取消，
+    例如每处理 check_interval 个操作调用一次。
 
     Args:
         cancel_event: 取消事件对象
-        check_interval: 检查间隔（每N次操作检查一次）
+        check_interval: 调用方两次调用之间处理的操作数量（仅作为调用方的
+            节流参数，本函数立即返回检查结果）
 
     Returns:
         bool: 是否已取消
     """
     if cancel_event is None:
         return False
-
-    counter = 0
-    while counter < check_interval:
-        counter += 1
-        if counter >= check_interval:
-            if cancel_event.is_cancelled():
-                return True
-            counter = 0
 
     return cancel_event.is_cancelled()

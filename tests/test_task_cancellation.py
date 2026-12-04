@@ -123,24 +123,24 @@ class TestCancellableTask:
     def test_execute_with_cancel_check(self):
         """测试带取消检查的执行"""
 
+        started = threading.Event()
+
         def task_func(cancel_event=None):
-            for i in range(10):  # 减少循环次数
-                if cancel_event and cancel_event.is_cancelled():
-                    return "cancelled"
-                # 移除 sleep，直接检查取消状态
+            started.set()
+            # 阻塞等待取消信号，保证取消发生在执行期间
+            if cancel_event is not None and cancel_event.wait(timeout=2.0):
+                return "cancelled"
             return "completed"
 
         task = CancellableTask("task1", task_func)
 
-        def delayed_cancel():
-            task.cancel_event.cancel()
+        runner = threading.Thread(target=task.execute)
+        runner.start()
+        assert started.wait(timeout=2.0)  # 确保任务已进入执行
 
-        thread = threading.Thread(target=delayed_cancel)
-        thread.start()
-        # 等待一点时间让线程启动
-        thread.join(timeout=0.01)
-        result = task.execute()
-        assert result == "cancelled"
+        assert task.cancel()  # 取消发生在执行期间
+        runner.join(timeout=2.0)
+        assert task.get_result() == "cancelled"
 
     def test_execute_exception(self):
         """测试执行异常"""
@@ -156,23 +156,24 @@ class TestCancellableTask:
     def test_cancel(self):
         """测试取消任务"""
 
+        started = threading.Event()
+
         def long_running_task(cancel_event=None):
-            for i in range(100):  # 减少循环次数
-                if cancel_event and cancel_event.is_cancelled():
-                    return "cancelled"
-                # 移除 sleep
+            started.set()
+            # 阻塞等待取消信号，保证取消发生在执行期间
+            if cancel_event is not None and cancel_event.wait(timeout=2.0):
+                return "cancelled"
             return "completed"
 
         task = CancellableTask("task1", long_running_task)
 
-        def delayed_cancel():
-            task.cancel()
+        runner = threading.Thread(target=task.execute)
+        runner.start()
+        assert started.wait(timeout=2.0)  # 确保任务已进入执行
 
-        thread = threading.Thread(target=delayed_cancel)
-        thread.start()
-        thread.join(timeout=0.01)
-        result = task.execute()
-        assert result == "cancelled"
+        assert task.cancel()
+        runner.join(timeout=2.0)
+        assert task.get_result() == "cancelled"
 
     def test_cancel_completed_task(self):
         """测试取消已完成的任务"""
@@ -332,10 +333,12 @@ class TestTaskCancellationManager:
         def task_func(cancel_event=None):
             return "result"
 
-        task = CancellableTask("task1", task_func)
         manager.register_task("task1", task_func)
         assert not manager.is_task_completed("task1")
 
+        # 执行管理器内部注册的任务对象，而不是外部副本
+        task = manager.get_task("task1")
+        assert task is not None
         task.execute()
         assert manager.is_task_completed("task1")
 
@@ -360,9 +363,12 @@ class TestTaskCancellationManager:
             return "result"
 
         manager.register_task("task1", task_func)
-        task = CancellableTask("task2", task_func)
         manager.register_task("task2", task_func)
-        task.execute()  # 完成 task2
+
+        # 执行管理器内部注册的 task2，而不是外部副本
+        task2 = manager.get_task("task2")
+        assert task2 is not None
+        task2.execute()  # 完成 task2
 
         stats = manager.get_stats()
         assert stats["total_tracked"] == 2
@@ -419,7 +425,7 @@ class TestUtilityFunctions:
         assert check_cancelled_periodically(event, check_interval=10)
 
     def test_check_cancelled_periodically_with_counter(self):
-        """测试周期性检查 - 计数器"""
+        """测试周期性检查 - 多次调用后检测到取消"""
         event = CancelEvent()
 
         def delayed_cancel():
@@ -427,15 +433,14 @@ class TestUtilityFunctions:
 
         thread = threading.Thread(target=delayed_cancel)
         thread.start()
-        thread.join(timeout=0.01)
+        thread.join(timeout=1.0)  # 确保取消线程已完成
 
-        # 运行多次检查，最终应该检测到取消
-        for _ in range(5):  # 减少循环次数
+        # 运行多次检查，应检测到取消
+        for _ in range(5):
             if check_cancelled_periodically(event, check_interval=2):
-                assert True
                 break
         else:
-            assert False, "Should have detected cancellation"
+            pytest.fail("Should have detected cancellation")
 
 
 if __name__ == "__main__":
