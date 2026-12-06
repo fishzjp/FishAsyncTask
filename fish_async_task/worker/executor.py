@@ -11,6 +11,7 @@ import time
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
+from ..context import current_task_id
 from ..types import TaskStatus, TaskTuple
 
 
@@ -316,7 +317,9 @@ class TaskExecutor:
 
         result_container = self._create_result_container()
         self._register_cancel_event(task_id)
-        task_thread = self._create_and_start_task_thread(func, args, kwargs, result_container)
+        task_thread = self._create_and_start_task_thread(
+            func, args, kwargs, result_container, task_id
+        )
         self._wait_for_task_completion(task_thread, task_timeout, task_id, result_container)
 
         if result_container["exception"]:
@@ -338,11 +341,16 @@ class TaskExecutor:
         args: Tuple[Any, ...],
         kwargs: Dict[str, Any],
         result_container: Dict[str, Any],
+        task_id: str,
     ) -> threading.Thread:
-        """创建并启动任务线程"""
+        """创建并启动任务线程（仅 task_timeout 配置路径调用）"""
 
         def task_wrapper() -> None:
             """任务包装器，捕获执行结果和异常"""
+            # 协作检查点：任务线程内 set 自身 ID，任务函数经
+            # current_task_id.get() + get_cancel_event 实现协作取消；
+            # 新线程天然空 context，不跨任务泄漏
+            current_task_id.set(task_id)
             try:
                 result_container["result"] = func(*args, **kwargs)
             except Exception as e:
@@ -425,12 +433,16 @@ class TaskExecutor:
 
         任务函数可通过检查此事件来实现协作式取消。
         当任务超时时，取消事件会被设置（set）。
+        协作面仅在 task_timeout 配置模式激活：事件在该模式下任务
+        启动时注册、完成时清理，未配置 task_timeout 时恒返回 None
+        （不提供永不置位的占位事件）。
 
         Args:
             task_id: 任务ID
 
         Returns:
-            Optional[threading.Event]: 取消事件，如果任务不存在则返回None
+            Optional[threading.Event]: 取消事件，如果任务不存在或
+                未注册（未配置 task_timeout，或已完成清理）则返回None
         """
         with self._task_cancel_events_lock:
             return self._task_cancel_events.get(task_id)
