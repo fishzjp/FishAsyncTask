@@ -655,15 +655,21 @@ class TaskManager:
 
         Raises:
             ValueError: 任一 task_id 不存在（首次迭代时抛出）
-            TimeoutError: timeout 到点仍有任务未完成
+            TimeoutError: timeout 到点仍有任务未完成（内建 TimeoutError）
 
         Example:
             >>> for tid in manager.as_completed(task_ids, timeout=30):
             ...     print(tid, manager.get_task_result(tid))
         """
         future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
-        for future in _as_completed(list(future_to_id), timeout=timeout):
-            yield future_to_id[future]
+        try:
+            for future in _as_completed(list(future_to_id), timeout=timeout):
+                yield future_to_id[future]
+        except _FutureTimeoutError as e:
+            # ≤3.10 上 stdlib 抛 concurrent.futures.TimeoutError，与内建 TimeoutError
+            # 异类（3.11 起才统一为同一类）；归一重抛内建 TimeoutError，
+            # 保证 docstring 契约跨版本一致（get_task_result 同惯法）
+            raise TimeoutError(f"等待任务全部完成超时（timeout={timeout}s）") from e
 
     def get_task_result(
         self,
