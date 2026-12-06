@@ -13,6 +13,7 @@
 注意：TaskManager 是单例注册表，每个测试必须使用独立 instance_key。
 """
 
+import threading
 import time
 from concurrent.futures import wait
 
@@ -220,29 +221,37 @@ class TestFutureRegistryBounded:
     """句柄注册表有界性：登记过等待句柄的任务全部了结后，注册表清空"""
 
     def test_registry_empty_after_all_waiters_resolved(self):
-        """1 万个任务逐个登记等待句柄，外加一个 SystemExit 任务（修复前
-        该路径永不回填，是注册表的泄漏入口）：全部了结后注册表清空"""
+        """登记在飞句柄的任务全部了结后，注册表清空
+
+        含一个 SystemExit 任务：修复前该路径永不回填，是注册表的泄漏入口。
+        """
+        release = threading.Event()
         manager = TaskManager(instance_key="stab_registry")
         try:
             registry = manager.status_manager.future_registry
             assert isinstance(registry, FutureRegistry)
 
-            # 队列容量 1000，提交需阻塞等待；min_workers=1 保证登记时
-            # 大量任务仍在排队（句柄在飞）
+            # 闸门任务占住唯一的 worker，并禁扩容：登记期间没有任何任务
+            # 被消费，句柄必然在飞（不依赖机器快慢）。任务数保持在队列
+            # 容量（1000）之内，否则阻塞式提交会等到死锁
+            manager.worker_manager.max_workers = 1
+            manager.submit_task(release.wait)
             futures = [
                 manager.get_future(manager.submit_task(lambda i=i: i, block=True))
-                for i in range(10_000)
+                for i in range(900)
             ]
             sysexit_future = manager.get_future(manager.submit_task(_raise_sysexit, 2))
-            assert len(registry._futures) > 0, "句柄未在飞登记，测试前提不成立"
+            assert len(registry._futures) == 901, "登记期间句柄应全部在飞"
 
-            _, not_done = wait(futures + [sysexit_future], timeout=90)
-            assert not not_done, f"{len(not_done)} 个句柄在 90s 内未了结"
-            assert [f.result(timeout=0) for f in futures] == list(range(10_000))
+            release.set()  # 放开闸门，worker 开始消费
+            _, not_done = wait(futures + [sysexit_future], timeout=60)
+            assert not not_done, f"{len(not_done)} 个句柄在 60s 内未了结"
+            assert [f.result(timeout=0) for f in futures] == list(range(900))
             assert isinstance(sysexit_future.exception(timeout=0), SystemExit)
 
             assert (
                 len(registry._futures) == 0
             ), f"全部了结后注册表仍有 {len(registry._futures)} 个残留句柄"
         finally:
+            release.set()  # 断言失败时也放开被闸门占住的 worker
             manager.shutdown()
