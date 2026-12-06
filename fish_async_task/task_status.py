@@ -1109,7 +1109,12 @@ class PendingCancelRegistry:
     由消费侧（出队后）丢弃。
 
     线程安全说明：
-    - 内部使用锁保护，try_cancel/claim/release 可并发调用
+    - claim / release 在每个任务的执行路径上，不取锁：各自是单个原子
+      字典操作（dict.setdefault / dict.pop）
+    - try_cancel / revert / discard / clear 是稀有侧，在锁内执行
+    - **两侧的每个操作都必须保持为单个原子操作**：任何一侧拆成"先查
+      再写"，另一侧就能插进中间，重新打开"取消返回 True 而任务照常
+      执行"的窗口。锁只串行化稀有侧，不再与 claim / release 互斥
     - 条目生命周期：claim 写入认领 → release 移除（执行结束）；
       或 try_cancel 写入墓碑 → claim 命中移除 / revert 撤回 / clear 清空
     """
@@ -1135,8 +1140,9 @@ class PendingCancelRegistry:
         with self._lock:
             if task_id in self._entries:
                 return False
-            self._entries[task_id] = self._CANCELLED
-            return True
+            # 用 setdefault 而不是直接赋值：上面的预查与写入之间，worker
+            # 可能已经认领（claim 不取锁）——直接赋值会盖掉认领标记
+            return self._entries.setdefault(task_id, self._CANCELLED) == self._CANCELLED
 
     def claim(self, task_id: str) -> bool:
         """
@@ -1149,19 +1155,20 @@ class PendingCancelRegistry:
             bool: True 表示任务已被取消（命中墓碑并清除），应跳过执行；
                 False 表示认领成功，正常执行
         """
-        with self._lock:
-            state = self._entries.get(task_id)
-            if state == self._CANCELLED:
-                del self._entries[task_id]
-                return True
-            self._entries[task_id] = self._CLAIMED
+        if self._entries.setdefault(task_id, self._CLAIMED) == self._CLAIMED:
             return False
+        # 已有墓碑：清除并丢弃任务。若在此与 pop 之间墓碑被 cancel_task
+        # 的复查撤回，pop 落空，无副作用
+        self._entries.pop(task_id, None)
+        return True
 
     def release(self, task_id: str) -> None:
-        """释放执行认领（任务执行结束时调用，防条目常驻）"""
-        with self._lock:
-            if self._entries.get(task_id) == self._CLAIMED:
-                del self._entries[task_id]
+        """释放执行认领（任务执行结束时调用，防条目常驻）
+
+        条目此时只能是认领标记或已不存在：认领标记在位期间 try_cancel
+        写不进墓碑，所以单个 pop 就够了。
+        """
+        self._entries.pop(task_id, None)
 
     def revert(self, task_id: str) -> None:
         """撤回尚未命中的取消墓碑（cancel_task 状态复查未过时调用）"""
@@ -1230,7 +1237,8 @@ class FutureRegistry:
       等待，worker 完成时照常回填
 
     线程安全说明：
-    - 内部使用锁保护，register/resolve 可并发调用
+    - 内部使用锁保护，register/resolve 可并发调用；resolve 系列在没有
+      登记句柄时不取锁直接返回（见各方法说明）
     - resolve 前后与 register 的竞态由调用方（get_future 的
       register-后-复查模式）闭合；set_result/set_exception 对已决
       Future 抛 InvalidStateError，统一吞掉作为双路回填防御
@@ -1275,10 +1283,16 @@ class FutureRegistry:
         """
         任务成功完成：回填结果并唤醒等待者（无等待者时零开销）
 
+        没有登记任何句柄时直接返回，不取锁：这是每个任务都会走到的
+        路径，而绝大多数任务没有等待者。此刻为空、随后才有等待者登记的
+        情形由 get_future 的"登记后复查状态"闭合，不依赖这里的锁。
+
         Args:
             task_id: 任务ID
             result: 任务执行结果
         """
+        if not self._futures:
+            return
         with self._lock:
             future = self._futures.pop(task_id, None)
         if future is not None:
@@ -1289,7 +1303,7 @@ class FutureRegistry:
 
     def resolve_exception(self, task_id: str, error: Any) -> None:
         """
-        任务失败：回填异常并唤醒等待者
+        任务失败：回填异常并唤醒等待者（无等待者时零开销）
 
         与 get_task_result 的回退口径一致：BaseException 直接回填
         （原始异常保真）；str 仅在状态里存在，回填 RuntimeError。
@@ -1298,6 +1312,8 @@ class FutureRegistry:
             task_id: 任务ID
             error: 任务异常对象或错误信息字符串
         """
+        if not self._futures:
+            return
         if isinstance(error, BaseException):
             exc: BaseException = error
         else:
@@ -1325,6 +1341,8 @@ class FutureRegistry:
         Args:
             task_id: 任务ID
         """
+        if not self._futures:
+            return
         with self._lock:
             future = self._futures.pop(task_id, None)
         if future is not None:
