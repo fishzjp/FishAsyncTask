@@ -297,8 +297,9 @@ class TaskManager:
             不续排则突发期间扩容停滞）；否则重置调度标志。
             """
             check_ok = False
+            recheck_interval: Optional[float] = None
             try:
-                self.worker_manager.scale_up_workers_if_needed()
+                recheck_interval = self.worker_manager.scale_up_workers_if_needed()
                 check_ok = True
             except (IOError, OSError, ConnectionError) as e:
                 # I/O 相关异常，记录警告
@@ -314,22 +315,30 @@ class TaskManager:
                 self.logger.error(f"扩缩容检查失败 [{type(e).__name__}]: {e}", exc_info=True)
             finally:
                 reschedule = False
+                interval = self._scale_check_interval
                 # 仅在检查本身成功时续排，避免检查异常时形成每 100ms
                 # 一次的失败循环；续排条件复用扩容高水位阈值
                 if check_ok:
                     try:
-                        if (
-                            self._running_event.is_set()
+                        still_running = self._running_event.is_set()
+                        backlog_persists = (
+                            still_running
                             and self.worker_manager.task_queue.qsize()
                             > self.worker_manager.queue_threshold_high
-                        ):
-                            reschedule = True
+                        )
+                        # 探测进行中：即使积压已回落到高水位以下也要复查，
+                        # 否则这次探测等不到评估；并按返回的间隔提前复查
+                        probing = False
+                        if isinstance(recheck_interval, (int, float)) and recheck_interval > 0:
+                            probing = True
+                            interval = recheck_interval
+                        reschedule = still_running and (backlog_persists or probing)
                     except Exception:
                         reschedule = False
 
                 with self._scale_lock:
                     if reschedule:
-                        timer = threading.Timer(self._scale_check_interval, delayed_scale_check)
+                        timer = threading.Timer(interval, delayed_scale_check)
                         timer.daemon = True
                         self._timers.append(timer)
                         timer.start()
