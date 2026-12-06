@@ -5,8 +5,9 @@
 线程池动态伸缩、优先级调度、低往返延迟。
 """
 
+from .context import current_task_id
 from .task_manager import TaskManager, TaskQueueFullError
 from .task_status import TaskFuture
 
 __version__ = "0.3.1"
-__all__ = ["TaskManager", "TaskQueueFullError", "TaskFuture"]
+__all__ = ["TaskManager", "TaskQueueFullError", "TaskFuture", "current_task_id"]
