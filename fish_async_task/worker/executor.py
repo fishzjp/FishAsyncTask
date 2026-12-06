@@ -25,7 +25,7 @@ class TaskExecutor:
     - execute_task方法可以在多个线程中并发调用
     - 任务执行是独立的，不会相互影响
     - 超时机制使用daemon线程实现，超时后任务线程仍在后台运行
-    - 通过 cleanup_timed_out_tasks 方法可以清理超时的任务线程引用
+    - 超时任务跟踪表随新超时到达自修剪（_track_timed_out_task），有界
     """
 
     # 超时任务跟踪相关常量
@@ -466,39 +466,6 @@ class TaskExecutor:
                 callback(task_id)
             except Exception as e:
                 self.logger.error(f"清理回调执行失败 [{type(e).__name__}]: {e}", exc_info=True)
-
-    def cleanup_timed_out_tasks(self, max_cleanup: int = 100) -> int:
-        """
-        清理超时的任务线程引用
-
-        注意：由于Python线程无法被强制终止，此方法主要用于清理跟踪信息，
-        实际的任务线程仍会在后台运行直到任务完成或进程退出。
-
-        Args:
-            max_cleanup: 最大清理数量
-
-        Returns:
-            int: 清理的任务数量
-        """
-        current_time = time.time()
-        cleaned_count = 0
-
-        with self._timed_out_tasks_lock:
-            expired_tasks = [
-                (tid, expiry)
-                for tid, expiry in self._timed_out_tasks.items()
-                if current_time - expiry > self.TIMEOUT_TASK_EXPIRY
-            ]
-
-            # 限制每次清理的数量
-            for task_id, _ in expired_tasks[:max_cleanup]:
-                self._timed_out_tasks.pop(task_id, None)
-                cleaned_count += 1
-
-        if cleaned_count > 0:
-            self.logger.info(f"清理了 {cleaned_count} 个超时任务跟踪记录")
-
-        return cleaned_count
 
     def get_timed_out_task_count(self) -> int:
         """
