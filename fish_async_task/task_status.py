@@ -1028,7 +1028,9 @@ class ExceptionRegistry:
 
     def __init__(self, max_capacity: Optional[int] = None):
         self._max_capacity = (
-            max_capacity if max_capacity is not None and max_capacity > 0 else self.DEFAULT_MAX_CAPACITY
+            max_capacity
+            if max_capacity is not None and max_capacity > 0
+            else self.DEFAULT_MAX_CAPACITY
         )
         self._exceptions: "OrderedDict[str, BaseException]" = OrderedDict()
         self._lock = threading.Lock()
