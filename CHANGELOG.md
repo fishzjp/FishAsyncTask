@@ -30,6 +30,21 @@
   - 已知边界：任务恰好被出队且其 running 状态尚未可见（批量刷新滞后）
     的极小窗口内，cancel_task 可能返回 True 而任务实际已执行，
     终态以 completed/failed 为准
+- `TaskManager.wait(task_ids, timeout=None, return_when="ALL_COMPLETED")`：
+  批量等待任务到达终态，返回 `(已完成ID集合, 未完成ID集合)`。事件驱动
+  （基于 `get_future` 句柄委托 stdlib `concurrent.futures.wait`），
+  支持 `ALL_COMPLETED / FIRST_COMPLETED / FIRST_EXCEPTION`，超时返回
+  部分集不抛；重复 ID 自动去重，空输入返回空集，未知 ID 抛 `ValueError`
+- `TaskManager.as_completed(task_ids, timeout=None)`：按完成顺序迭代产出
+  task_id（委托 stdlib `concurrent.futures.as_completed`），超时抛
+  `TimeoutError`；空输入不产出，未知 ID 抛 `ValueError`。取值仍走
+  `get_task_result` / `get_future().result()`（wait 不做结果聚合）
+- 取消终态的句柄回填改为两步状态机（`Future.cancel` +
+  `set_running_or_notify_cancel`，复刻 TPE 出队侧落
+  `CANCELLED_AND_NOTIFIED`）：此前裸 `cancel` 停在 `CANCELLED` 态，
+  stdlib `wait`/`as_completed` 不会将其计入 done（stdlib 按状态分区、
+  与其 docstring 矛盾的实现细节）；`cancelled()`/`result()` 抛
+  `CancelledError`/`running()` 恒 False 等语义不变
 - `submit_task` 新增 `priority` 关键字参数，优先级队列正式接入主流程
   （此前 README 已宣传该用法，但 `priority` 实际会被透传给任务函数，
   不产生任何调度效果）

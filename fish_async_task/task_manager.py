@@ -13,7 +13,9 @@ import time
 import uuid
 from concurrent.futures import CancelledError, Future, InvalidStateError
 from concurrent.futures import TimeoutError as _FutureTimeoutError
-from typing import Any, Callable, Dict, List, Optional
+from concurrent.futures import as_completed as _as_completed
+from concurrent.futures import wait as _wait
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .cleanup import CleanupThreadManager
 from .config import ConfigLoader
@@ -541,9 +543,10 @@ class TaskManager:
             ValueError: task_id 对应的任务不存在（从未提交或状态已被清理）
 
         Note:
-            - future.running() 在终态前恒为 False（未接线
-              set_running_or_notify_cancel）；判断执行状态请用
-              get_task_status
+            - future.running() 恒为 False（终态前未接线 RUNNING
+              翻转；cancelled 终态走 cancel→set_running_or_notify_
+              cancel 双步，落 CANCELLED_AND_NOTIFIED 不经 RUNNING）；
+              判断执行状态请用 get_task_status
             - 任务失败时 future.result()/exception() 给出原始异常
               对象（类型与消息保真，__traceback__ 已剥离）；
               仅字符串错误（如任务被中断）回退 RuntimeError
@@ -565,7 +568,12 @@ class TaskManager:
             if task_status == "completed":
                 future.set_result(status.get("result"))
             elif task_status == "cancelled":
+                # 两步复刻 TPE 出队侧状态机（PENDING→CANCELLED→
+                # CANCELLED_AND_NOTIFIED）：stdlib wait/as_completed
+                # 只把 CANCELLED_AND_NOTIFIED/FINISHED 计入 done，
+                # 单步 cancel 会把句柄留在 CANCELLED 挂进 not_done
                 Future.cancel(future)
+                future.set_running_or_notify_cancel()
             else:
                 exc = self.status_manager.exception_registry.peek(task_id)
                 if exc is None:
@@ -581,6 +589,87 @@ class TaskManager:
         if current is not None and current["status"] in ("completed", "failed", "cancelled"):
             self._resolve_registered_future(task_id, current)
         return future
+
+    def wait(
+        self,
+        task_ids: Iterable[str],
+        timeout: Optional[float] = None,
+        return_when: str = "ALL_COMPLETED",
+    ) -> Tuple[Set[str], Set[str]]:
+        """
+        批量等待任务到达终态，返回 (已完成ID集合, 未完成ID集合)
+
+        事件驱动：基于 get_future 句柄委托 concurrent.futures.wait，
+        语义逐字对齐 stdlib——return_when 支持 "ALL_COMPLETED" /
+        "FIRST_COMPLETED" / "FIRST_EXCEPTION"（任一 failed 或全部
+        终态即返回；cancelled 计入已完成）；超时返回部分结果不抛。
+        不做结果聚合——取值请用 get_task_result 或 get_future().result()。
+
+        Args:
+            task_ids: 任务ID可迭代对象（重复ID自动去重）
+            timeout: 最长等待秒数；None 表示不限时
+            return_when: 返回时机，同 concurrent.futures.wait
+
+        Returns:
+            Tuple[Set[str], Set[str]]: (done_ids, not_done_ids)，
+                两者并集恒等于去重后的输入集合
+
+        Raises:
+            ValueError: 任一 task_id 不存在（从未提交或状态已被清理）
+
+        Example:
+            >>> done, pending = manager.wait(task_ids, timeout=5)
+            >>> done, _ = manager.wait(task_ids, return_when="FIRST_COMPLETED")
+        """
+        future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
+        done, _ = _wait(list(future_to_id), timeout=timeout, return_when=return_when)
+        done_ids = {future_to_id[fut] for fut in done}
+        # stdlib wait 按 CANCELLED_AND_NOTIFIED/FINISHED 分区；两步取消
+        # 回填的间隙（等待者回调在第一步 Future.cancel 即被同步唤醒并
+        # 分区，可能读到裸 CANCELLED 态）会漏计。任务级语义
+        # "cancelled=已终态"（预注册口径）以 cancelled() 显式归并补偿
+        cancelled_ids = {tid for fut, tid in future_to_id.items() if fut.cancelled()}
+        done_ids |= cancelled_ids
+        return done_ids, set(future_to_id.values()) - done_ids
+
+    def as_completed(
+        self,
+        task_ids: Iterable[str],
+        timeout: Optional[float] = None,
+    ) -> Iterator[str]:
+        """
+        按完成顺序迭代产出 task_id（事件驱动，零轮询）
+
+        基于 get_future 句柄委托 concurrent.futures.as_completed：
+        任务完成即时唤醒迭代器（不等批量状态刷新），产出顺序即
+        实际完成顺序。迭代是惰性的——进入迭代器才会做存在性检查
+        与句柄注册（与 stdlib 同为生成器口径）。
+
+        Args:
+            task_ids: 任务ID可迭代对象（重复ID自动去重）
+            timeout: 最长等待秒数；None 表示不限时。到点仍未全部
+                完成则抛 TimeoutError（已完成部分不再产出）
+
+        Yields:
+            str: 按完成顺序排列的 task_id
+
+        Raises:
+            ValueError: 任一 task_id 不存在（首次迭代时抛出）
+            TimeoutError: timeout 到点仍有任务未完成（内建 TimeoutError）
+
+        Example:
+            >>> for tid in manager.as_completed(task_ids, timeout=30):
+            ...     print(tid, manager.get_task_result(tid))
+        """
+        future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
+        try:
+            for future in _as_completed(list(future_to_id), timeout=timeout):
+                yield future_to_id[future]
+        except _FutureTimeoutError as e:
+            # ≤3.10 上 stdlib 抛 concurrent.futures.TimeoutError，与内建 TimeoutError
+            # 异类（3.11 起才统一为同一类）；归一重抛内建 TimeoutError，
+            # 保证 docstring 契约跨版本一致（get_task_result 同惯法）
+            raise TimeoutError(f"等待任务全部完成超时（timeout={timeout}s）") from e
 
     def get_task_result(
         self,

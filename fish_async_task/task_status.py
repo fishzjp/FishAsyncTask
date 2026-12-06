@@ -1310,9 +1310,13 @@ class FutureRegistry:
         """
         任务被取消：以标准库被取消状态机终结句柄
 
-        基类方法直调 Future.cancel(future)（绕开 TaskFuture.cancel
-        的 cancel_task 委托，防递归），等待者 result() 将抛
-        CancelledError，cancelled() 为 True。
+        两步复刻 TPE 出队侧状态机：Future.cancel(future)（绕开
+        TaskFuture.cancel 的 cancel_task 委托，防递归）把 PENDING
+        置为 CANCELLED，再经基类 set_running_or_notify_cancel（未被
+        TaskFuture 覆写）把 CANCELLED 置为 CANCELLED_AND_NOTIFIED——
+        stdlib wait/as_completed 仅把该终态计入 done。等待者
+        result() 将抛 CancelledError，cancelled() 为 True，与
+        Future.cancel 语义一致。
 
         Args:
             task_id: 任务ID
@@ -1321,6 +1325,7 @@ class FutureRegistry:
             future = self._futures.pop(task_id, None)
         if future is not None:
             Future.cancel(future)
+            future.set_running_or_notify_cancel()
 
 
 class TaskStatusManager:
