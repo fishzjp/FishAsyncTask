@@ -66,11 +66,17 @@ class TestPriorityScheduling:
     def test_priority_ordering_end_to_end(self):
         """单 worker 下，高优先级任务先执行"""
         manager = TaskManager(instance_key="prio_order")
+        # 硬性禁用动态扩容：本测试要求严格单 worker 串行。空闲 CI 机器 CPU
+        # 使用率低，自适应扩容会在提交窗口内生成第二个 worker 抢走任务，
+        # 破坏执行顺序断言（真实 CI 翻红两次的根因）
+        manager.worker_manager.max_workers = 1
         gate = threading.Event()
+        blocker_started = threading.Event()
         execution_order = []
         order_lock = threading.Lock()
 
         def blocker():
+            blocker_started.set()
             gate.wait(timeout=30)
             return "unblocked"
 
@@ -79,15 +85,18 @@ class TestPriorityScheduling:
                 execution_order.append(tag)
             return tag
 
-        # 初始只有 1 个 worker（min_workers=1）；扩容检查有 0.1s 延迟 +
-        # 5s 冷却，先占住唯一 worker，随后乱序提交三个优先级任务
+        # 事件同步代替 sleep：等待 blocker 确已被唯一 worker 执行
         blocker_id = manager.submit_task(blocker)
-        time.sleep(0.3)  # 确保 blocker 已被 worker 取走
+        assert blocker_started.wait(timeout=10), "blocker 未在 10s 内被 worker 执行"
 
         manager.submit_task(record, "p10", priority=10)
         manager.submit_task(record, "p1", priority=1)
         manager.submit_task(record, "p5", priority=5)
-        time.sleep(0.2)  # 确保三个任务都已入队
+        # 事件同步代替 sleep：等待三个任务全部入队
+        deadline = time.monotonic() + 10
+        while manager.task_queue.qsize() < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert manager.task_queue.qsize() >= 3, "三个优先级任务未全部入队"
         gate.set()
 
         deadline = time.monotonic() + 20
@@ -104,11 +113,15 @@ class TestPriorityScheduling:
     def test_default_priority_fifo(self):
         """未指定优先级的任务保持提交顺序（近似 FIFO）"""
         manager = TaskManager(instance_key="prio_fifo")
+        # 同 test_priority_ordering_end_to_end：禁用动态扩容，保证单 worker 串行
+        manager.worker_manager.max_workers = 1
         gate = threading.Event()
+        blocker_started = threading.Event()
         execution_order = []
         order_lock = threading.Lock()
 
         def blocker():
+            blocker_started.set()
             gate.wait(timeout=30)
 
         def record(tag):
@@ -116,11 +129,16 @@ class TestPriorityScheduling:
                 execution_order.append(tag)
 
         manager.submit_task(blocker)
-        time.sleep(0.3)
+        assert blocker_started.wait(timeout=10), "blocker 未在 10s 内被 worker 执行"
 
         for i in range(5):
             manager.submit_task(record, f"t{i}")
             time.sleep(0.01)  # 保证 submit_time 可区分
+        # 事件同步代替 sleep：等待五个任务全部入队
+        deadline = time.monotonic() + 10
+        while manager.task_queue.qsize() < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert manager.task_queue.qsize() >= 5, "五个任务未全部入队"
         gate.set()
 
         deadline = time.monotonic() + 20
