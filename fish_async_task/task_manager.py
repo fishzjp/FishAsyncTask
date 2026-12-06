@@ -597,9 +597,7 @@ class TaskManager:
         # 防止其延迟刷新覆盖下方 cancelled 终态；再同步直写，
         # 保证本方法返回后 get_task_status 立即可见 cancelled
         self.status_manager.discard_task_status(task_id)
-        self.status_manager.update_task_status_immediate(
-            task_id, "cancelled", end_time=time.time()
-        )
+        self.status_manager.update_task_status_immediate(task_id, "cancelled", end_time=time.time())
         self.logger.info(f"任务 {task_id} 已取消（待命中）")
         return True
 
