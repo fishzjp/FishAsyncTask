@@ -30,6 +30,8 @@
 - 🚀 **Rust 核心实现（默认）**：状态存储和优先级队列使用 Rust 实现，并发场景提升 1.2-2.2x（见下方性能基线）
 - 🔄 **动态伸缩**：根据任务队列大小自动调整工作线程数量
 - 📊 **任务状态追踪**：按任务 ID 查询执行状态，`get_task_result` 阻塞等待结果（支持超时）
+- 🎯 **Future 句柄**：`get_future` 返回标准库 `Future` 子类，支持
+  `add_done_callback` / `exception()` 等生态接口，完成即时唤醒（事件驱动）
 - 🧹 **自动清理**：自动清理过期的任务状态记录（TTL 可调）
 - 🔒 **线程安全**：核心数据结构并发安全
 - 🧰 **上下文管理器**：`with TaskManager() as manager:` 自动清理资源
@@ -162,6 +164,20 @@ if status and status["status"] == "completed":
 
 # 关闭任务管理器（幂等，可安全重复调用）
 task_manager.shutdown()
+```
+
+### Future 句柄（事件驱动等待）
+
+需要回调、异常对象或与 `concurrent.futures` 生态组合时，用 `get_future`
+取标准库 `Future` 子类句柄——任务完成即时唤醒等待者，无需轮询：
+
+```python
+future = task_manager.get_future(task_id)
+future.add_done_callback(lambda f: print(f"完成: {f.result()}"))
+result = future.result(timeout=10)  # 失败重抛任务自身异常
+
+# 句柄 cancel 与任务取消语义一致（待命→True 并取消任务）
+future.cancel()
 ```
 
 ### 阻塞模式提交任务

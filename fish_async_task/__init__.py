@@ -6,6 +6,7 @@
 """
 
 from .task_manager import TaskManager, TaskQueueFullError
+from .task_status import TaskFuture
 
 __version__ = "0.3.1"
-__all__ = ["TaskManager", "TaskQueueFullError"]
+__all__ = ["TaskManager", "TaskQueueFullError", "TaskFuture"]

@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import Future, InvalidStateError
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .types import TaskStatus, TaskStatusDict
@@ -1179,6 +1180,149 @@ class PendingCancelRegistry:
             self._entries.clear()
 
 
+class TaskFuture(Future):
+    """
+    任务句柄（concurrent.futures.Future 薄子类）
+
+    与标准库 Future 的唯一差异：cancel() 委托给 TaskManager.cancel_task，
+    保证"句柄取消"与"任务取消"不分叉——待命任务返回 True 并真正阻止
+    执行（状态写 cancelled、worker 出队侧丢弃），已运行/终态任务返回
+    False。result()/exception()/add_done_callback()/done()/cancelled()
+    等其余行为与标准库完全一致，可与 as_completed/wait 等生态组合子
+    直接混用。
+    """
+
+    def __init__(self, task_id: str, cancel_delegate: Optional[Callable[[str], bool]]):
+        super().__init__()
+        self._task_id = task_id
+        # Optional 仅为容纳 FutureRegistry 构造→bind 的时序窗口；运行期
+        # TaskManager 构造内完成 bind，用户可达路径上委托恒已绑定
+        self._cancel_delegate = cancel_delegate
+
+    @property
+    def task_id(self) -> str:
+        """对应的任务 ID"""
+        return self._task_id
+
+    def cancel(self) -> bool:
+        """委托 TaskManager.cancel_task（语义对齐 Future.cancel）"""
+        if self._cancel_delegate is None:
+            return False
+        return self._cancel_delegate(self._task_id)
+
+
+class FutureRegistry:
+    """
+    任务完成通知注册表（task_id → 等待中的 Future）
+
+    事件驱动完成通知的核心：等待者通过 register() 登记 Future，
+    worker 完成路径通过 resolve/resolve_exception/resolve_cancelled
+    即时回填结果并唤醒等待者（Condition notify，零轮询）。
+
+    内存安全说明：
+    - 条目仅在飞等待者：register 时写入、resolve 时移除，
+      天然有界（上限为并发等待数），无需 TTL/容量上限
+    - 与任务状态记录生命周期解耦：clear_task_status 不影响在飞
+      等待，worker 完成时照常回填
+
+    线程安全说明：
+    - 内部使用锁保护，register/resolve 可并发调用
+    - resolve 前后与 register 的竞态由调用方（get_future 的
+      register-后-复查模式）闭合；set_result/set_exception 对已决
+      Future 抛 InvalidStateError，统一吞掉作为双路回填防御
+    """
+
+    def __init__(self, cancel_delegate: Optional[Callable[[str], bool]] = None) -> None:
+        self._futures: Dict[str, TaskFuture] = {}
+        self._lock = threading.Lock()
+        # TaskFuture.cancel 委托的目标（TaskManager.cancel_task），
+        # 由 TaskManager 构造完成后经 bind() 注入，避免循环构造
+        self._cancel_delegate = cancel_delegate
+
+    def bind(self, cancel_delegate: Callable[[str], bool]) -> None:
+        """注入句柄取消委托（TaskManager.cancel_task，仅构造期调用一次）"""
+        self._cancel_delegate = cancel_delegate
+
+    def new_future(self, task_id: str) -> TaskFuture:
+        """
+        创建不登记的独立句柄（已终态任务使用：无在飞等待者，
+        由创建方直接回填，不经 resolve 路径）
+        """
+        return TaskFuture(task_id, self._cancel_delegate)
+
+    def register(self, task_id: str) -> TaskFuture:
+        """
+        登记等待者（并发等待者共享同一 Future）
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            TaskFuture: 该任务的等待句柄（已登记则复用既有句柄）
+        """
+        with self._lock:
+            future = self._futures.get(task_id)
+            if future is None:
+                future = TaskFuture(task_id, self._cancel_delegate)
+                self._futures[task_id] = future
+            return future
+
+    def resolve(self, task_id: str, result: Any) -> None:
+        """
+        任务成功完成：回填结果并唤醒等待者（无等待者时零开销）
+
+        Args:
+            task_id: 任务ID
+            result: 任务执行结果
+        """
+        with self._lock:
+            future = self._futures.pop(task_id, None)
+        if future is not None:
+            try:
+                future.set_result(result)
+            except InvalidStateError:
+                pass  # 迟到的回填（等待者已按终态自查回填）
+
+    def resolve_exception(self, task_id: str, error: Any) -> None:
+        """
+        任务失败：回填异常并唤醒等待者
+
+        与 get_task_result 的回退口径一致：BaseException 直接回填
+        （原始异常保真）；str 仅在状态里存在，回填 RuntimeError。
+
+        Args:
+            task_id: 任务ID
+            error: 任务异常对象或错误信息字符串
+        """
+        if isinstance(error, BaseException):
+            exc: BaseException = error
+        else:
+            exc = RuntimeError(f"任务 {task_id} 执行失败: {error}")
+        with self._lock:
+            future = self._futures.pop(task_id, None)
+        if future is not None:
+            try:
+                future.set_exception(exc)
+            except InvalidStateError:
+                pass
+
+    def resolve_cancelled(self, task_id: str) -> None:
+        """
+        任务被取消：以标准库被取消状态机终结句柄
+
+        基类方法直调 Future.cancel(future)（绕开 TaskFuture.cancel
+        的 cancel_task 委托，防递归），等待者 result() 将抛
+        CancelledError，cancelled() 为 True。
+
+        Args:
+            task_id: 任务ID
+        """
+        with self._lock:
+            future = self._futures.pop(task_id, None)
+        if future is not None:
+            Future.cancel(future)
+
+
 class TaskStatusManager:
     """
     任务状态管理器
@@ -1256,6 +1400,10 @@ class TaskStatusManager:
 
         # 待命任务取消注册表（cancel_task 写墓碑，worker 出队侧原子认领丢弃）
         self.pending_cancel_registry = PendingCancelRegistry()
+
+        # 任务完成通知注册表（等待者登记 Future，worker 完成路径即时回填；
+        # 句柄取消委托由 TaskManager 构造完成后注入）
+        self.future_registry = FutureRegistry()
 
         # 批量更新配置
         self._batch_size = batch_size if batch_size is not None else self.DEFAULT_BATCH_SIZE

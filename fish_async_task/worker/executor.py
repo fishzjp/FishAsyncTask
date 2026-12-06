@@ -43,6 +43,7 @@ class TaskExecutor:
         update_status_func: Callable[..., None],
         exception_registry: Optional[Any] = None,
         pending_cancel_registry: Optional[Any] = None,
+        future_registry: Optional[Any] = None,
         batch_size: Optional[int] = None,
         batch_flush_interval: Optional[float] = None,
     ):
@@ -57,6 +58,8 @@ class TaskExecutor:
                 原始异常对象，供 get_task_result 重抛）
             pending_cancel_registry: 待命任务取消注册表（可选，用于
                 cancel_task 写墓碑、出队侧原子认领丢弃）
+            future_registry: 任务完成通知注册表（可选，用于完成时即时
+                回填等待中的 Future，事件驱动唤醒等待者）
             batch_size: 批量更新大小（可选，默认使用类常量）
             batch_flush_interval: 批量刷新间隔（秒）（可选，默认使用类常量）
         """
@@ -65,6 +68,7 @@ class TaskExecutor:
         self._update_status = update_status_func
         self._exception_registry = exception_registry
         self._pending_cancel_registry = pending_cancel_registry
+        self._future_registry = future_registry
 
         # 批量状态更新配置
         self._batch_size = batch_size if batch_size is not None else self.BATCH_SIZE
@@ -202,6 +206,9 @@ class TaskExecutor:
         self._queue_status_update(
             task_id, "failed", start_time=start_time, end_time=time.time(), error=status_error
         )
+        # 即时回填在飞等待句柄（事件驱动唤醒，不等批量状态刷新）
+        if self._future_registry is not None:
+            self._future_registry.resolve_exception(task_id, error)
 
     def execute_task(self, task: TaskTuple) -> None:
         """
@@ -233,6 +240,9 @@ class TaskExecutor:
             self._queue_status_update(
                 task_id, "completed", start_time=start_time, end_time=end_time, result=result
             )
+            # 即时回填在飞等待句柄（事件驱动唤醒，不等批量状态刷新）
+            if self._future_registry is not None:
+                self._future_registry.resolve(task_id, result)
             self.logger.debug("任务 %s 执行完成，耗时 %.2f秒", task_id, end_time - start_time)
 
         except KeyboardInterrupt:
