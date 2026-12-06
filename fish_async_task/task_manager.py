@@ -377,6 +377,7 @@ class TaskManager:
         Raises:
             TaskQueueFullError: 当队列已满且 block=False 时抛出
             ValueError: priority 不是 int 或超出有效范围
+            RuntimeError: shutdown 之后提交（与 ThreadPoolExecutor 语义对齐）
 
         Note:
             - 任务函数应该是线程安全的
@@ -385,6 +386,9 @@ class TaskManager:
             - 如果 block=False 且队列已满，会抛出 TaskQueueFullError 异常
             - 如果 block=True，会阻塞等待直到队列有空间或超时
             - 提交后任务状态为"pending"，执行时变为"running"，完成后变为"completed"或"failed"
+            - shutdown 之后的提交抛 RuntimeError（检查不加锁，不占提交热路径）；
+              与 shutdown 并发竞争的提交存在固有的"检查后使用"窗口，极小概率
+              入队后无人认领（不产生状态记录），顺序调用不受影响
 
         Example:
             >>> def my_task(name: str, value: int) -> str:
@@ -402,6 +406,13 @@ class TaskManager:
             ...     my_task, "task2", value=200, block=True, timeout=10.0
             ... )
         """
+        # shutdown 后拒收（TPE 对齐）：docstring 承诺"停止接受新任务"，
+        # 此前实现却静默入队，无 worker 认领、状态永驻 pending。复用
+        # _running_event 零新状态（clear 于 shutdown 入口，与 worker 退出
+        # 条件同源）。
+        if not self._running_event.is_set():
+            raise RuntimeError("cannot submit tasks after shutdown")
+
         if priority is not None:
             if not isinstance(priority, int) or isinstance(priority, bool):
                 raise ValueError(f"priority 必须是 int，实际: {type(priority).__name__}")
@@ -577,7 +588,9 @@ class TaskManager:
             - 任务失败时 future.result()/exception() 给出原始异常
               对象（类型与消息保真，__traceback__ 已剥离）；
               仅字符串错误（如任务被中断）回退 RuntimeError
-            - SystemExit 退出的任务不落终态，句柄保持未决
+            - 任务函数抛出的任何异常（含 SystemExit 等 BaseException 子类）
+              均落 failed 终态，句柄以原始异常对象回填；KeyboardInterrupt
+              例外——记录后继续上抛，句柄回退 RuntimeError
 
         Example:
             >>> future = manager.get_future(task_id)
@@ -845,9 +858,13 @@ class TaskManager:
         3. 发送退出信号给所有工作线程
         4. 等待所有工作线程退出
         5. 等待清理线程退出
-        6. 清理所有资源（线程列表、任务状态等）
+        6. 清理所有资源（线程列表、任务队列等）
+        7. 关闭状态写入面，再清空状态表（in-flight 任务迟到的状态写入
+           一律丢弃；清空是最后一步，状态表此后保持稳定）
 
         注意：如果多次调用，只有第一次调用会生效。
+        shutdown 之后对象进入一致拒收态：submit_task 抛 RuntimeError，
+        状态查询恒返回 None（不会出现"幽灵复活"状态）。
         """
         if not self._running_event.is_set():
             self.logger.info("任务管理器已经关闭，跳过重复关闭")
@@ -877,6 +894,11 @@ class TaskManager:
             self.worker_threads.clear()
         # 清空任务通道（队列 + 载荷表），避免单例实例残留跨生命周期泄漏
         self.task_queue.clear()
+        # 先关写入面、后清空：有界 join 超时返回后仍可能有 in-flight 任务
+        # 在后台完成，其迟到的状态写入一律丢弃；清空作为最后一步，此后
+        # 没有任何写入能落在清空之后（含与 shutdown 并发的提交），状态表
+        # 保持稳定（防"幽灵复活"）
+        self.status_manager.close()
         self.status_manager.clear_task_status()
         self.logger.info("任务管理器已关闭")
 

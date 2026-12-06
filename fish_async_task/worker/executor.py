@@ -26,7 +26,7 @@ class TaskExecutor:
     - execute_task方法可以在多个线程中并发调用
     - 任务执行是独立的，不会相互影响
     - 超时机制使用daemon线程实现，超时后任务线程仍在后台运行
-    - 通过 cleanup_timed_out_tasks 方法可以清理超时的任务线程引用
+    - 超时任务跟踪表随新超时到达自修剪（_track_timed_out_task），有界
     """
 
     # 超时任务跟踪相关常量
@@ -250,8 +250,6 @@ class TaskExecutor:
             self._record_task_failure(task_id, start_time, "任务被中断")
             self.logger.warning(f"任务 {task_id} 被中断")
             raise
-        except SystemExit:
-            raise
         except TimeoutError as e:
             self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 执行超时: {e}")
@@ -267,6 +265,18 @@ class TaskExecutor:
             self._record_task_failure(task_id, start_time, e)
             error_type = type(e).__name__
             self.logger.error(f"任务 {task_id} 执行失败 [{error_type}]: {e}", exc_info=True)
+        except BaseException as e:
+            # SystemExit 等其余 BaseException 子类 = 普通任务失败：任务跑在
+            # 自管 worker 线程，任务函数抛出的 SystemExit 在此不是进程退出
+            # 请求。若任其穿透（不被上面的 except Exception 接住），worker
+            # 线程静默死亡、task_done 计数腐化、状态冻结于 running、在飞
+            # 等待句柄永不回填，min_workers=1 时池整体瘫痪。落终态 failed +
+            # 原始异常入注册表（get_task_result 重抛原始类型），worker 存活。
+            # KeyboardInterrupt 不在此列：记录后继续上抛（进程级中断语义）。
+            self._record_task_failure(task_id, start_time, e)
+            self.logger.error(
+                f"任务 {task_id} 抛出 BaseException [{type(e).__name__}]: {e}", exc_info=True
+            )
         finally:
             if self._pending_cancel_registry is not None:
                 self._pending_cancel_registry.release(task_id)
@@ -353,7 +363,11 @@ class TaskExecutor:
             current_task_id.set(task_id)
             try:
                 result_container["result"] = func(*args, **kwargs)
-            except Exception as e:
+            except BaseException as e:
+                # 捕获 BaseException 而非仅 Exception：SystemExit 等若在此
+                # 穿透，任务线程静默退出，容器只剩 completed=True，任务会被
+                # 记为 completed 且结果为 None（失败被吞）。异常交回 worker
+                # 线程重抛，由 execute_task 统一落 failed 终态
                 result_container["exception"] = e
             finally:
                 result_container["completed"] = True
@@ -471,39 +485,6 @@ class TaskExecutor:
                 callback(task_id)
             except Exception as e:
                 self.logger.error(f"清理回调执行失败 [{type(e).__name__}]: {e}", exc_info=True)
-
-    def cleanup_timed_out_tasks(self, max_cleanup: int = 100) -> int:
-        """
-        清理超时的任务线程引用
-
-        注意：由于Python线程无法被强制终止，此方法主要用于清理跟踪信息，
-        实际的任务线程仍会在后台运行直到任务完成或进程退出。
-
-        Args:
-            max_cleanup: 最大清理数量
-
-        Returns:
-            int: 清理的任务数量
-        """
-        current_time = time.time()
-        cleaned_count = 0
-
-        with self._timed_out_tasks_lock:
-            expired_tasks = [
-                (tid, expiry)
-                for tid, expiry in self._timed_out_tasks.items()
-                if current_time - expiry > self.TIMEOUT_TASK_EXPIRY
-            ]
-
-            # 限制每次清理的数量
-            for task_id, _ in expired_tasks[:max_cleanup]:
-                self._timed_out_tasks.pop(task_id, None)
-                cleaned_count += 1
-
-        if cleaned_count > 0:
-            self.logger.info(f"清理了 {cleaned_count} 个超时任务跟踪记录")
-
-        return cleaned_count
 
     def get_timed_out_task_count(self) -> int:
         """

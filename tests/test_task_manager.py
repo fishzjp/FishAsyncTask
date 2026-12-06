@@ -168,8 +168,9 @@ def test_queue_full():
     task_manager = TaskManagerClass.__new__(TaskManagerClass)
     task_manager._init_task_manager()
 
-    # 停止所有工作线程，确保队列不会被消费
-    task_manager._running_event.clear()
+    # 停止所有工作线程（退出哨兵），确保队列不会被消费。
+    # 不清 _running_event：shutdown 之后 submit 会被拒收（RuntimeError），
+    # 而本测试要在 worker 停止后继续提交
     task_manager.worker_manager.send_shutdown_signals()
     task_manager.worker_manager.wait_for_threads_exit(task_manager.DEFAULT_THREAD_JOIN_TIMEOUT)
 
@@ -192,9 +193,8 @@ def test_queue_full():
     with pytest.raises(TaskQueueFullError):
         task_manager.submit_task(simple_task, 1)
 
-    # 恢复原始队列和运行状态
+    # 恢复原始队列
     task_manager.task_queue = original_queue
-    task_manager._running_event.set()
     task_manager.shutdown()
 
 
@@ -1472,6 +1472,7 @@ def test_submit_full_rolls_back_pending_status():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
 
 def test_scale_check_rearm_under_sustained_backlog():
     """积压持续超过高水位时扩容检查自动续排

@@ -40,7 +40,9 @@
 
 ### 高级功能
 - ⏱️ **任务超时**：可配置任务执行超时（等待超时——到点抛 `TimeoutError`
-  并置协作取消事件；Python 线程不可强杀，超时任务仍会后台跑完）
+  并置协作取消事件；Python 线程不可强杀，超时任务仍会后台跑完）。
+  任务内可经 `current_task_id` + `get_cancel_event` 查询自身的取消事件，
+  到点后尽早退出
 - 🚦 **队列控制**：支持阻塞和非阻塞两种任务提交模式
 - 📈 **性能监控**：内置性能指标收集和健康状态监控
 - 🔄 **任务优先级**：支持优先级队列，高优先级任务优先执行
@@ -237,6 +239,45 @@ task_manager.submit_task(low_priority_task, priority=10)
 ```
 
 `priority` 是 `submit_task` 的保留关键字参数，不会传递给任务函数。
+
+### 协作式检查点（任务超时）
+
+任务超时是"停止等待 + 置协作取消事件"，不会强杀线程。配置 `TASK_TIMEOUT`
+后，任务函数可以查到自己的取消事件，在块与块之间尽早退出，避免超时后
+继续空转：
+
+```python
+import os
+import time
+
+from fish_async_task import TaskManager, current_task_id
+
+def process_chunks(manager: TaskManager, seconds_per_chunk: list) -> int:
+    """逐块处理，每块开始前检查是否已被超时取消"""
+    done = 0
+    for seconds in seconds_per_chunk:
+        event = manager.get_cancel_event(current_task_id.get())
+        if event is not None and event.is_set():
+            break  # 超时已到：尽早退出
+        time.sleep(seconds)
+        done += 1
+    return done
+
+# 任务超时由环境变量 TASK_TIMEOUT 配置，须在构造 TaskManager 之前设置
+os.environ["TASK_TIMEOUT"] = "2.5"
+
+with TaskManager(instance_key="checkpoint-demo") as manager:
+    task_id = manager.submit_task(
+        process_chunks, manager, [1.0, 1.0, 1.0, 1.0]
+    )
+    try:
+        print(manager.get_task_result(task_id))  # 未超时：返回完成的块数
+    except TimeoutError:
+        print("任务超时")
+```
+
+未配置 `TASK_TIMEOUT` 时 `get_cancel_event` 返回 `None`、`current_task_id.get()`
+为 `None`，上述检查退化为空操作。
 
 ## 文档
 
