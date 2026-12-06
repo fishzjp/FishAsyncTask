@@ -502,9 +502,7 @@ class TaskManager:
         """
         self.status_manager.clear_task_status(task_id)
 
-    def _resolve_registered_future(
-        self, task_id: str, status: TaskStatusDict
-    ) -> None:
+    def _resolve_registered_future(self, task_id: str, status: TaskStatusDict) -> None:
         """按终态状态记录回填已登记句柄（registry pop 即唯一回填点，
         与 worker 完成路径的回填天然互斥；pop 落空即对方已回填）"""
         task_status = status["status"]
@@ -576,7 +574,7 @@ class TaskManager:
             return future
 
         # 未终态：登记等待者 → 复查状态，闭合 register-完成 竞态窗口
-        #（worker 在首查与登记之间完成且无回填对象 → 复查按终态回填；
+        # （worker 在首查与登记之间完成且无回填对象 → 复查按终态回填；
         # worker 稍后回填则本侧 pop 落空，双重回填不可能）
         future = self.status_manager.future_registry.register(task_id)
         current = self.get_task_status(task_id)
@@ -658,9 +656,7 @@ class TaskManager:
             # 3.11+ 任务自身 TimeoutError 与句柄超时同类，按句柄状态甄别
             if future.done() and not future.cancelled():
                 raise
-            raise TimeoutError(
-                f"等待任务 {task_id} 完成超时（timeout={timeout}s）"
-            ) from e
+            raise TimeoutError(f"等待任务 {task_id} 完成超时（timeout={timeout}s）") from e
         except Exception:
             raise  # 任务原始异常（类型与消息保真）原样重抛
         finally:

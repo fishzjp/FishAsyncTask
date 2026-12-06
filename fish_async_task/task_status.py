@@ -1192,9 +1192,11 @@ class TaskFuture(Future):
     直接混用。
     """
 
-    def __init__(self, task_id: str, cancel_delegate: Callable[[str], bool]):
+    def __init__(self, task_id: str, cancel_delegate: Optional[Callable[[str], bool]]):
         super().__init__()
         self._task_id = task_id
+        # Optional 仅为容纳 FutureRegistry 构造→bind 的时序窗口；运行期
+        # TaskManager 构造内完成 bind，用户可达路径上委托恒已绑定
         self._cancel_delegate = cancel_delegate
 
     @property
@@ -1204,6 +1206,8 @@ class TaskFuture(Future):
 
     def cancel(self) -> bool:
         """委托 TaskManager.cancel_task（语义对齐 Future.cancel）"""
+        if self._cancel_delegate is None:
+            return False
         return self._cancel_delegate(self._task_id)
 
 
