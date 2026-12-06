@@ -249,8 +249,15 @@ class TaskExecutor:
             self._record_task_failure(task_id, start_time, "任务被中断")
             self.logger.warning(f"任务 {task_id} 被中断")
             raise
-        except SystemExit:
-            raise
+        except SystemExit as e:
+            # 任务函数抛 SystemExit = 普通任务失败：任务跑在自管 worker
+            # 线程，SystemExit 在此不是进程退出请求；若穿透（BaseException
+            # 不被 worker 侧 except Exception 接住），worker 线程静默死亡、
+            # task_done 计数腐化、状态冻结于 running，min_workers=1 时池
+            # 整体瘫痪。落终态 failed + 原始异常入注册表（get_task_result
+            # 重抛 SystemExit），worker 存活。
+            self._record_task_failure(task_id, start_time, e)
+            self.logger.error(f"任务 {task_id} 抛出 SystemExit [{type(e).__name__}]: {e}")
         except TimeoutError as e:
             self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 执行超时: {e}")
