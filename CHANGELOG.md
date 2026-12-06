@@ -22,6 +22,12 @@
   依赖 `isinstance(tm.task_queue, queue.Queue)` 的代码需调整
 - 任务出队顺序由严格 FIFO 变为优先级排序；同优先级按提交时间近似 FIFO
   （同一时钟刻度内提交的任务顺序不保证）
+- `get_task_result` 任务失败时改抛任务函数抛出的原始异常（类型与消息保真，
+  对齐 `concurrent.futures.Future.result()` 语义），不再统一抛 `RuntimeError`；
+  原始异常已被清理（`clear_task_status` 或注册表容量淘汰）时回退 `RuntimeError`。
+  此前依赖捕获 `RuntimeError` 判断任务失败的用户，需改为捕获 `Exception`
+  或检查具体异常类型。另：被中断（KeyboardInterrupt）的任务仍走 `RuntimeError`
+  回退路径，状态消息保持“任务被中断”
 
 ### 修复
 - 修复 `TaskDependencyManager.get_ready_tasks()` 持锁重入导致的死锁

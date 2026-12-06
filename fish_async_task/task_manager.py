@@ -205,6 +205,7 @@ class TaskManager:
             self.logger,
             lambda: self.task_timeout,
             self.status_manager.update_task_status,
+            exception_registry=self.status_manager.exception_registry,
         )
 
         self.worker_manager = WorkerManager(
@@ -493,7 +494,8 @@ class TaskManager:
         阻塞等待任务完成并返回其结果
 
         内部轮询任务状态，直到任务进入终态（completed / failed）。
-        任务成功时返回其结果；任务失败时抛出 RuntimeError 并携带错误信息。
+        任务成功时返回其结果；任务失败时重抛任务函数抛出的原始异常
+        （类型与消息保真）；原始异常已被清理时回退抛出 RuntimeError。
         此方法是线程安全的，可以在多个线程中并发调用。
 
         Args:
@@ -508,7 +510,10 @@ class TaskManager:
             ValueError: task_id 对应的任务不存在（从未提交或状态已被清理），
                 或 poll_interval <= 0
             TimeoutError: 在 timeout 时间内任务未完成
-            RuntimeError: 任务执行失败，异常信息附在消息中
+            BaseException: 任务失败时重抛任务函数抛出的原始异常
+                （类型与消息保真；异常的 __traceback__ 已剥离）
+            RuntimeError: 任务失败且原始异常已被清理（clear_task_status
+                或注册表容量淘汰）时的回退行为，异常信息附在消息中
 
         Example:
             >>> task_id = manager.submit_task(my_task)
@@ -528,6 +533,9 @@ class TaskManager:
                 if task_status == "completed":
                     return status.get("result")
                 if task_status == "failed":
+                    exc = self.status_manager.exception_registry.peek(task_id)
+                    if exc is not None:
+                        raise exc
                     raise RuntimeError(f"任务 {task_id} 执行失败: {status.get('error')}")
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError(f"等待任务 {task_id} 完成超时（timeout={timeout}s）")
