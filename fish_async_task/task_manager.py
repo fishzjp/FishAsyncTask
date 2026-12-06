@@ -521,6 +521,8 @@ class TaskManager:
         Note:
             - 清除任务状态不会影响正在执行的任务
             - 清除后，get_task_status将返回None
+            - 不影响尚未出队的已取消任务：它们在出队时照常被丢弃，
+              不会因为状态记录被清除而执行
         """
         self.status_manager.clear_task_status(task_id)
 
@@ -822,10 +824,9 @@ class TaskManager:
         取消与认领二者也只有一个能成立。返回 False 只说明任务已被
         worker 认领（即将或正在执行）或已是终态，不等于它此刻正在运行。
 
-        已知边界：取消成功之后、worker 出队之前，若调用 clear_task_status
-        清掉了该任务的状态记录，取消标记会随之清除，任务随后照常执行
-        （终态为 completed / failed）。已取消的任务在其出队之前不要清除
-        它的状态。
+        取消成功之后再清除该任务的状态记录（clear_task_status，单个或
+        全部）也不影响取消：墓碑保留到 worker 出队认领时清除，任务照常
+        被丢弃（此后查不到它的状态，因为它已被清除）。
 
         Args:
             task_id: 任务ID（由 submit_task 返回的字符串）
