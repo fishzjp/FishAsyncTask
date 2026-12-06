@@ -38,9 +38,11 @@
   - `get_task_result` 对已取消任务抛 `concurrent.futures.CancelledError`
     （BaseException 子类——不会被 `except Exception` 捕获，
     与 `Future.result()` 口径一致）
-  - 已知边界：任务恰好被出队且其 running 状态尚未可见（批量刷新滞后）
-    的极小窗口内，cancel_task 可能返回 True 而任务实际已执行，
-    终态以 completed/failed 为准
+  - 出队认领先于任何状态写入：`cancel_task` 返回 `True` 的任务不会被
+    worker 执行，不受 running 状态批量刷新滞后的影响；返回 `False` 表示
+    任务已被 worker 认领（即将或正在执行）或已是终态
+  - 已知边界：取消成功之后、worker 出队之前调用 `clear_task_status`
+    清掉该任务的状态，取消标记随之清除，任务会照常执行
 - `TaskManager.wait(task_ids, timeout=None, return_when="ALL_COMPLETED")`：
   批量等待任务到达终态，返回 `(已完成ID集合, 未完成ID集合)`。事件驱动
   （基于 `get_future` 句柄委托 stdlib `concurrent.futures.wait`），
@@ -140,6 +142,10 @@
   可按任务 ID 取回已注册的 `CancellableTask` 对象
 
 ### 文档
+- 更正 `cancel_task` 的边界说明：此前写成"任务恰好被出队且 running 尚未
+  可见时，可能返回 True 而任务实际已执行"，与实现不符——出队认领先于
+  状态写入，不受刷新滞后影响；实际存在的边界是"取消后、出队前清除
+  状态记录会让任务照常执行"
 - 修正 README 性能表述与自家基线数据不符的问题（"2-4x" → 实测 1.08-2.16x）
 - 澄清内存对比的测量口径：tracemalloc 只统计 Python 堆，
   不能得出"~100% 节省"的结论
