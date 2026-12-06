@@ -588,7 +588,9 @@ class TaskManager:
             - 任务失败时 future.result()/exception() 给出原始异常
               对象（类型与消息保真，__traceback__ 已剥离）；
               仅字符串错误（如任务被中断）回退 RuntimeError
-            - SystemExit 退出的任务不落终态，句柄保持未决
+            - 任务函数抛出的任何异常（含 SystemExit 等 BaseException 子类）
+              均落 failed 终态，句柄以原始异常对象回填；KeyboardInterrupt
+              例外——记录后继续上抛，句柄回退 RuntimeError
 
         Example:
             >>> future = manager.get_future(task_id)

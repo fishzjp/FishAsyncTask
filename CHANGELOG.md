@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### 新增
+- `TaskManager.get_cancel_event(task_id) -> Optional[threading.Event]` 与
+  模块级 `current_task_id`（`ContextVar`）：协作式检查点的最小公开面。
+  配置 `TASK_TIMEOUT` 后，任务函数内可取到自身 task_id 并查询其协作
+  取消事件，超时到点（事件置位）时尽早退出：
+  `ev = manager.get_cancel_event(current_task_id.get())`，
+  `ev is not None and ev.is_set()` 即应退出。未配置超时、任务不存在或
+  事件已清理时返回 `None`（不提供永不置位的占位事件）；未配置超时的
+  默认执行路径下 `current_task_id.get()` 为 `None`，提交热路径零改动
 - `TaskManager.get_future(task_id) -> TaskFuture`：返回任务句柄——标准库
   `concurrent.futures.Future` 的薄子类，支持 `result() / exception() /
   add_done_callback() / cancelled()`，并从包顶层导出 `TaskFuture` 供
@@ -13,11 +21,14 @@
   句柄则全程零 Future 分配。配套：
   - `TaskFuture.cancel()` 委托 `TaskManager.cancel_task`（返回值透传），
     句柄取消与任务取消语义不分叉
-  - 失败任务 `result()` 重抛原始异常（G4 口径）；仅字符串错误的任务
+  - 失败任务 `result()` 重抛原始异常；仅字符串错误的任务
     （如被中断）回退 `RuntimeError("任务 {id} 执行失败: {error}")`
-  - 已知边界：任务函数抛 `SystemExit` 时不落任何状态，等待句柄保持
-    pending 直至超时（与既有 `get_task_result` 行为一致）；
+  - 任务函数抛出的任何异常（含 `SystemExit` 等 `BaseException` 子类）均落
+    failed 终态，句柄以原始异常回填；`KeyboardInterrupt` 例外——记录后
+    继续上抛，句柄回退 `RuntimeError`；
     `future.running()` 在任务终态前恒为 False（未接线 running 态）
+  - 已知边界：`shutdown()` 时仍排在队列中、永远不会执行的任务，其句柄
+    保持 pending（与 `ThreadPoolExecutor.shutdown()` 的默认行为一致）
 - `TaskManager.cancel_task(task_id) -> bool`：取消尚未开始执行的任务，
   语义对齐 `concurrent.futures.Future.cancel()`——待命中返回 True 并
   立即写入 cancelled 终态（worker 出队侧原子认领丢弃，保证不执行）；
@@ -55,6 +66,12 @@
   退出时自动调用 `shutdown()`
 
 ### 行为变更
+- `shutdown()` 之后 `submit_task` 抛 `RuntimeError("cannot submit tasks
+  after shutdown")`，与 `ThreadPoolExecutor` 对齐；此前照常入队但已无
+  worker 认领，任务状态永驻 pending。`shutdown()` 返回后对象进入一致
+  拒收态：状态查询恒返回 `None`。已知边界：拒收检查不加锁（不占提交
+  热路径），与 `shutdown` 并发竞争的提交存在固有的检查后使用窗口，
+  极小概率入队后无人认领（不产生状态记录）
 - `get_task_result` 对未完成任务的等待由 sleep 轮询改为事件驱动
   （Future 条件变量唤醒，完成即返回）；`poll_interval` 参数保留并继续
   校验 >0，但已废弃、不再影响等待行为。首查即终态的快路径行为不变。
@@ -75,6 +92,17 @@
   回退路径，状态消息保持“任务被中断”
 
 ### 修复
+- 修复任务函数抛 `SystemExit` 等 `BaseException` 子类（自定义控制流
+  异常、`GeneratorExit`、`asyncio.CancelledError` 等）导致 worker 线程
+  静默死亡、状态冻结于 running、等待句柄永不回填的问题（`min_workers=1`
+  时池整体瘫痪）：现按普通任务失败处理，落 failed 终态，
+  `get_task_result` / `future.result()` 重抛原始异常，worker 存活；
+  `KeyboardInterrupt` 保持"记录后继续上抛"的进程级中断语义
+- 修复配置 `TASK_TIMEOUT` 时同类失败被吞的问题：任务线程静默退出后，
+  任务被记为 completed 且结果为 `None`；现同样落 failed 并重抛原始异常
+- 修复 `shutdown()` 的"幽灵复活"：有界 join 超时返回后仍在运行的任务，
+  其迟到的终态写入会把状态写回已清空的状态表；现先关闭状态写入面再
+  清空，迟到的写入一律丢弃（在飞等待者仍能从句柄拿到结果）
 - 修复 `TaskDependencyManager.get_ready_tasks()` 持锁重入导致的死锁
 - 修复 Rust 优先级队列 `put(block=True)` 在队列满时不阻塞、
   直接超容入队的缺陷（`maxsize` 此前形同虚设），并支持 `timeout`
@@ -99,6 +127,10 @@
   `args=`/`kwargs=` 透传写法；配置文档改为描述真实的环境变量
   （`TASK_STATUS_TTL`/`MAX_TASK_STATUS_COUNT`/`TASK_CLEANUP_INTERVAL`/
   `TASK_TIMEOUT`）与内置默认值
+
+### 移除
+- `TaskExecutor.cleanup_timed_out_tasks`：全仓零调用的死方法；超时任务
+  跟踪表在记录新超时时已自动修剪过期条目且有数量上限，无需外部清理
 
 ## [0.3.1] - 2026-03-05
 

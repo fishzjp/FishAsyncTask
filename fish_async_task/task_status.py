@@ -1220,8 +1220,12 @@ class FutureRegistry:
     即时回填结果并唤醒等待者（Condition notify，零轮询）。
 
     内存安全说明：
-    - 条目仅在飞等待者：register 时写入、resolve 时移除，
-      天然有界（上限为并发等待数），无需 TTL/容量上限
+    - 条目仅在飞等待者：register 时写入、resolve 时移除，上限为并发
+      等待数，无需 TTL/容量上限
+    - 已知边界：shutdown 时仍排在队列中、永远不会执行的任务，其句柄
+      不会被回填（等待者不会唤醒，条目留在注册表）——与
+      ThreadPoolExecutor.shutdown() 默认行为一致；已开始执行的任务不受
+      影响，完成后照常回填
     - 与任务状态记录生命周期解耦：clear_task_status 不影响在飞
       等待，worker 完成时照常回填
 
