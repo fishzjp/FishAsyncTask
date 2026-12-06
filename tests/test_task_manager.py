@@ -268,6 +268,7 @@ def test_config_validation():
     original_ttl = os.environ.get("TASK_STATUS_TTL")
     original_max = os.environ.get("MAX_TASK_STATUS_COUNT")
     original_interval = os.environ.get("TASK_CLEANUP_INTERVAL")
+    original_timeout = os.environ.get("TASK_TIMEOUT")
 
     try:
         # 测试无效的TTL
@@ -324,6 +325,12 @@ def test_config_validation():
             os.environ["TASK_CLEANUP_INTERVAL"] = original_interval
         elif "TASK_CLEANUP_INTERVAL" in os.environ:
             del os.environ["TASK_CLEANUP_INTERVAL"]
+
+        # 不恢复会让同进程内之后的每个 TaskManager 都是"超时禁用"
+        if original_timeout:
+            os.environ["TASK_TIMEOUT"] = original_timeout
+        elif "TASK_TIMEOUT" in os.environ:
+            del os.environ["TASK_TIMEOUT"]
 
 
 def test_atomic_status_update():
@@ -1492,11 +1499,17 @@ def test_scale_check_rearm_under_sustained_backlog():
 
         manager.submit_task(simple_task, 1, block=False)
 
-        # 检查节拍 100ms：0.6s 内应有多轮成批扩容（每批至多 4 个线程）；
-        # 目标按 max_workers 封顶（低核数环境下余量不足 8）
-        time.sleep(0.6)
-        count = len(manager.worker_manager.worker_threads)
+        # 检查节拍 100ms、每批至多 4 个线程：续排不依赖新的提交，自己
+        # 就该走完至少两轮。只提交过一次任务，续排若停滞，线程数会停在
+        # 首批之后不动——轮询到目标为止（目标按 max_workers 封顶，低核数
+        # 环境下余量不足 8）。时限只是活性上限：重负载下线程启动变慢，
+        # 固定窗口会把"慢"误报成"停滞"
         target = min(initial + 8, manager.worker_manager.max_workers)
+        deadline = time.monotonic() + 5.0
+        count = len(manager.worker_manager.worker_threads)
+        while count < target and time.monotonic() < deadline:
+            time.sleep(0.05)
+            count = len(manager.worker_manager.worker_threads)
         assert count >= target, (
             f"持续积压下扩容检查未续排：线程数 {count}，仅从 {initial} 增加 "
             f"{count - initial}（至少应为 {target}）"

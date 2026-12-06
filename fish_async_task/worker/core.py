@@ -36,6 +36,7 @@ class WorkerManager:
 
     # 配置常量
     QUEUE_GET_TIMEOUT = 1  # 队列获取超时时间（秒）
+    PROBE_WORKER_GET_TIMEOUT = 0.05  # 探测 worker 空闲时的取任务超时（秒）
     QUEUE_PUT_TIMEOUT = 1  # 队列放入超时时间（秒）
 
     # 默认自适应配置
@@ -141,6 +142,10 @@ class WorkerManager:
         # 空闲时间跟踪
         self._idle_start_time: Optional[float] = None
 
+        # 收缩目标：判定 GIL 饱和后把多出的 worker 缩回 min_workers。
+        # 忙碌的 worker 不会因空闲超时自行退出，需要这条显式路径
+        self._shrink_target: Optional[int] = None
+
     def _load_config_float(self, env_key: str, value: Optional[float], default: float) -> float:
         """加载浮点配置"""
         if value is not None:
@@ -182,34 +187,56 @@ class WorkerManager:
             self.worker_threads.append(thread)
         self.logger.info(f"启动初始工作线程数: {len(self.worker_threads)}")
 
-    def scale_up_workers_if_needed(self) -> None:
+    def scale_up_workers_if_needed(self) -> Optional[float]:
         """
         根据队列大小和CPU使用率动态扩展工作线程
 
         当队列中的任务数量超过当前线程数时，自动创建新线程。
-        线程数量不会超过 max_workers 限制。
+        线程数不会超过 max_workers 限制。
         使用自适应策略，考虑CPU使用率和队列积压情况；
         突发积压时按积压量成批扩容（受 SCALE_UP_BATCH_LIMIT 封顶），
         避免以每次 1 线程的速率追赶突发负载。
+        近期任务是短任务时先只加 1 个探测 worker，由自适应管理器据
+        worker 之间的 GIL 争用决定后续是否成批扩容。
+
+        Returns:
+            Optional[float]: 探测进行中时返回下一次检查应等待的间隔
+                （秒）；否则返回 None，由调用方按默认节拍决定是否续排
         """
         with self.threads_lock:
             current_thread_count = len(self.worker_threads)
             queue_size = self.task_queue.qsize()
 
-            if current_thread_count >= self.max_workers:
-                return
-
-            if self._adaptive_manager is not None:
-                # 使用自适应策略判断
-                cpu_usage = self._adaptive_manager.get_cpu_usage()
-                if self._adaptive_manager.should_scale_up(
-                    current_thread_count, queue_size, cpu_usage
-                ):
-                    self._scale_up_batch(current_thread_count, queue_size)
-            else:
+            adaptive = self._adaptive_manager
+            if adaptive is None:
                 # 原始策略：队列积压超过当前线程数时扩容
-                if queue_size > current_thread_count:
+                if current_thread_count < self.max_workers and queue_size > current_thread_count:
                     self._scale_up_batch(current_thread_count, queue_size)
+                return None
+
+            if current_thread_count < self.max_workers:
+                # 使用自适应策略判断
+                cpu_usage = adaptive.get_cpu_usage()
+                if adaptive.should_scale_up(current_thread_count, queue_size, cpu_usage):
+                    if adaptive.probe_active:
+                        # 探测：只加 1 个 worker
+                        self._create_and_start_worker(idle_poll=True)
+                    else:
+                        self._scale_up_batch(current_thread_count, queue_size)
+
+            if adaptive.take_shrink_request():
+                self._request_shrink_to_locked(self.min_workers)
+
+            if adaptive.probe_active:
+                # 探测期间收缩目标不低于 min + 1。上一轮的探测没等到判定时，
+                # 轮间隔的清零会带着一个收缩请求进入新一轮的探测；照常缩回
+                # min 会让这次探测只剩一个 worker 可测（样本全来自独占运行的
+                # worker，纯 Python 短任务会被读成"无争用"）。探测了结时
+                # （饱和 / 证据不足）会重新请求缩回
+                if self._shrink_target is not None:
+                    self._shrink_target = max(self._shrink_target, self.min_workers + 1)
+                return adaptive.PROBE_RECHECK_INTERVAL
+            return None
 
     def _scale_up_batch(self, current_thread_count: int, queue_size: int) -> None:
         """
@@ -229,16 +256,25 @@ class WorkerManager:
         for _ in range(batch):
             self._create_and_start_worker()
 
-    def _create_and_start_worker(self) -> None:
+    def _create_and_start_worker(self, idle_poll: bool = False) -> None:
         """
         创建并启动新的工作线程
 
         注意：此方法应在 threads_lock 保护下调用，或确保调用者已持有锁。
+
+        Args:
+            idle_poll: 空闲时按短超时轮询队列。探测 worker 用：它是为
+                测量临时加的，探测结束若要缩回，阻塞在取任务上的它得等
+                到下一次超时才会去看收缩目标
         """
+        # 扩容使尚未生效的收缩请求作废：新线程排在列表末尾，否则会
+        # 做完一个任务就被收缩逻辑带走
+        self._shrink_target = None
         thread = threading.Thread(
             target=self._worker_loop,
             name=f"TaskWorker-{uuid.uuid4()}",
             daemon=True,
+            kwargs={"idle_poll": True} if idle_poll else None,
         )
         # 为线程创建退出事件
         exit_event = threading.Event()
@@ -246,6 +282,49 @@ class WorkerManager:
         thread.start()
         self.worker_threads.append(thread)
         self.logger.info("启动新工作线程，当前线程数: %d", len(self.worker_threads))
+
+    def request_shrink_to(self, target: int) -> None:
+        """
+        请求把线程池收缩到 target 个线程（不低于 min_workers）
+
+        多出的线程在完成当前任务后自行退出；阻塞在取任务上的空闲线程
+        至多在一个取任务超时后退出。min_workers 以内的线程不受影响。
+
+        Args:
+            target: 期望的线程数
+        """
+        with self.threads_lock:
+            self._request_shrink_to_locked(target)
+
+    def _request_shrink_to_locked(self, target: int) -> None:
+        """记录收缩目标（调用方需持有 threads_lock）；只收紧，不放宽"""
+        target = max(self.min_workers, target)
+        if self._shrink_target is None or target < self._shrink_target:
+            self._shrink_target = target
+
+    def _exit_if_beyond_shrink_target(self) -> bool:
+        """
+        当前线程超出收缩目标时把自己移出线程列表
+
+        线程数已不超过目标时顺带清除目标。列表靠前的线程不动——初始的
+        min worker 排在最前。
+
+        Returns:
+            bool: True 表示当前线程应退出循环
+        """
+        target = self._shrink_target
+        if target is None:
+            return False
+        with self.threads_lock:
+            if len(self.worker_threads) <= target:
+                self._shrink_target = None
+                return False
+            current_thread = threading.current_thread()
+            if current_thread not in self.worker_threads[target:]:
+                return False
+            self.worker_threads.remove(current_thread)
+            self.logger.info("按收缩目标退出线程，当前线程数: %d", len(self.worker_threads))
+            return True
 
     def record_task_time(self, task_time: float) -> None:
         """
@@ -403,33 +482,64 @@ class WorkerManager:
         self.logger.error(f"工作线程执行未预期异常 [{error_type}]: {e}", exc_info=True)
         return False
 
-    def _worker_loop(self) -> None:
+    def _worker_loop(self, idle_poll: bool = False) -> None:
         """
         工作线程主循环
 
         从任务队列中获取任务并执行。当空闲时间超过 idle_timeout 且
         当前线程数大于 min_workers 时，线程会自动退出以节省资源。
+
+        Args:
+            idle_poll: 空闲时按短超时轮询队列（见 _create_and_start_worker）
         """
         thread_name = threading.current_thread().name
         self.logger.debug("工作线程启动: %s", thread_name)
         idle_start: Optional[float] = None
+        get_timeout: float = self.PROBE_WORKER_GET_TIMEOUT if idle_poll else self.QUEUE_GET_TIMEOUT
 
         try:
             while self._running_event.is_set():
+                # GIL 争用探测：仅在探测窗口内、且队列深于高水位时对取任务
+                # 计时，常态下只多一次属性读与分支。队列很深时这次取任务
+                # 不会因别的 worker 抢先而落空，其耗时 ≈ 重取 GIL 的等待；
+                # 队列浅时两个 worker 会抢同一个任务，输家等到的是下一次
+                # 提交，那不是 GIL 等待。任务耗时样本也只在这个条件下记：
+                # 队列浅时任务多半独占运行，混进来会把争用稀释掉
+                adaptive = self._adaptive_manager
+                wait_started: Optional[float] = None
+                if adaptive is not None and adaptive.probe_active:
+                    if self.task_queue.qsize() > self.queue_threshold_high:
+                        wait_started = time.perf_counter()
+
                 try:
-                    task = self.task_queue.get(timeout=self.QUEUE_GET_TIMEOUT)
+                    task = self.task_queue.get(timeout=get_timeout)
 
                     if task is None:
                         self.task_queue.task_done()
                         break
 
+                    if wait_started is not None and adaptive is not None:
+                        adaptive.record_gil_wait(time.perf_counter() - wait_started)
+
                     idle_start = None
-                    task_start_time = time.time()
+                    # 用 perf_counter 计时：time.time() 在部分平台（Windows
+                    # 上 3.12 及以前）分辨率约 15ms，微小任务会记成 0
+                    task_start_time = time.perf_counter()
                     self._execute_task(task)
                     self.task_queue.task_done()
-                    self.record_task_time(time.time() - task_start_time)
+                    task_time = time.perf_counter() - task_start_time
+                    self.record_task_time(task_time)
+                    if wait_started is not None and adaptive is not None:
+                        adaptive.record_probe_task_time(task_time)
+
+                    if self._shrink_target is not None and self._exit_if_beyond_shrink_target():
+                        break
 
                 except queue.Empty:
+                    # 阻塞在取任务上的多余 worker 至多在一个超时后走到这里，
+                    # 此时按收缩目标退出
+                    if self._shrink_target is not None and self._exit_if_beyond_shrink_target():
+                        break
                     if idle_start is None:
                         idle_start = time.time()
                         if self._adaptive_manager is not None:
