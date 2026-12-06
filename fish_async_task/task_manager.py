@@ -531,6 +531,33 @@ class TaskManager:
             else:
                 self.status_manager.future_registry.resolve_exception(task_id, exc)
 
+    def get_cancel_event(self, task_id: str) -> Optional[threading.Event]:
+        """
+        获取任务的协作取消事件（仅 task_timeout 配置模式）
+
+        协作式检查点配方：任务函数内
+
+            tid = current_task_id.get()
+            ev = manager.get_cancel_event(tid)
+            if ev is not None and ev.is_set():
+                return  # 尽早退出，避免超时后仍空转
+
+        超时到点时执行器置位事件，任务函数据此尽早退出。Python 线程
+        不可强杀：超时=停止等待+协作信号，迟到的真实结果被丢弃，
+        任务状态以 failed(TimeoutError) 终结。
+
+        Args:
+            task_id: 任务ID（由 submit_task 返回的字符串；任务函数内
+                通常经 current_task_id.get() 获取）
+
+        Returns:
+            Optional[threading.Event]: task_timeout 已配置且事件未清理
+                时返回事件对象（同一任务多次调用共享同一对象）；
+                未配置 task_timeout、任务不存在或已完成清理时返回 None
+                （不提供永不置位的占位事件）
+        """
+        return self.task_executor.get_cancel_event(task_id)
+
     def get_future(self, task_id: str) -> TaskFuture:
         """
         获取任务句柄（concurrent.futures.Future 子类）
