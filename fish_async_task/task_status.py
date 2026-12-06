@@ -1174,7 +1174,9 @@ class PendingCancelRegistry:
         """撤回尚未命中的取消墓碑（cancel_task 状态复查未过时调用）"""
         with self._lock:
             if self._entries.get(task_id) == self._CANCELLED:
-                del self._entries[task_id]
+                # 用 pop 而不是 del：预查与删除之间，worker 可能已经认领
+                # 并清掉了这个墓碑（claim 不取锁）
+                self._entries.pop(task_id, None)
 
     def discard(self, task_id: str) -> None:
         """移除指定任务条目（状态清理路径调用）"""

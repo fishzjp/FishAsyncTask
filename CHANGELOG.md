@@ -119,6 +119,9 @@
   取消与句柄的语义不变（取消侧写墓碑仍与出队认领互斥）
 
 ### 修复
+- 修复 `cancel_task` 的状态复查与 worker 出队恰好并发时，撤回取消标记可能
+  抛 `KeyError` 的问题（上一条性能改动引入：出队认领不再取锁之后，
+  "先查再删"的两步之间墓碑可能已被认领清掉）。撤回改为落空即可
 - 修复任务函数抛 `SystemExit` 等 `BaseException` 子类（自定义控制流
   异常、`GeneratorExit`、`asyncio.CancelledError` 等）导致 worker 线程
   静默死亡、状态冻结于 running、等待句柄永不回填的问题（`min_workers=1`
