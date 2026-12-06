@@ -250,15 +250,6 @@ class TaskExecutor:
             self._record_task_failure(task_id, start_time, "任务被中断")
             self.logger.warning(f"任务 {task_id} 被中断")
             raise
-        except SystemExit as e:
-            # 任务函数抛 SystemExit = 普通任务失败：任务跑在自管 worker
-            # 线程，SystemExit 在此不是进程退出请求；若穿透（BaseException
-            # 不被 worker 侧 except Exception 接住），worker 线程静默死亡、
-            # task_done 计数腐化、状态冻结于 running，min_workers=1 时池
-            # 整体瘫痪。落终态 failed + 原始异常入注册表（get_task_result
-            # 重抛 SystemExit），worker 存活。
-            self._record_task_failure(task_id, start_time, e)
-            self.logger.error(f"任务 {task_id} 抛出 SystemExit [{type(e).__name__}]: {e}")
         except TimeoutError as e:
             self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 执行超时: {e}")
@@ -274,6 +265,18 @@ class TaskExecutor:
             self._record_task_failure(task_id, start_time, e)
             error_type = type(e).__name__
             self.logger.error(f"任务 {task_id} 执行失败 [{error_type}]: {e}", exc_info=True)
+        except BaseException as e:
+            # SystemExit 等其余 BaseException 子类 = 普通任务失败：任务跑在
+            # 自管 worker 线程，任务函数抛出的 SystemExit 在此不是进程退出
+            # 请求。若任其穿透（不被上面的 except Exception 接住），worker
+            # 线程静默死亡、task_done 计数腐化、状态冻结于 running、在飞
+            # 等待句柄永不回填，min_workers=1 时池整体瘫痪。落终态 failed +
+            # 原始异常入注册表（get_task_result 重抛原始类型），worker 存活。
+            # KeyboardInterrupt 不在此列：记录后继续上抛（进程级中断语义）。
+            self._record_task_failure(task_id, start_time, e)
+            self.logger.error(
+                f"任务 {task_id} 抛出 BaseException [{type(e).__name__}]: {e}", exc_info=True
+            )
         finally:
             if self._pending_cancel_registry is not None:
                 self._pending_cancel_registry.release(task_id)
@@ -360,7 +363,11 @@ class TaskExecutor:
             current_task_id.set(task_id)
             try:
                 result_container["result"] = func(*args, **kwargs)
-            except Exception as e:
+            except BaseException as e:
+                # 捕获 BaseException 而非仅 Exception：SystemExit 等若在此
+                # 穿透，任务线程静默退出，容器只剩 completed=True，任务会被
+                # 记为 completed 且结果为 None（失败被吞）。异常交回 worker
+                # 线程重抛，由 execute_task 统一落 failed 终态
                 result_container["exception"] = e
             finally:
                 result_container["completed"] = True
