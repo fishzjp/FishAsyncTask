@@ -5,6 +5,18 @@
 ## [Unreleased]
 
 ### 新增
+- `TaskManager.cancel_task(task_id) -> bool`：取消尚未开始执行的任务，
+  语义对齐 `concurrent.futures.Future.cancel()`——待命中返回 True 并
+  立即写入 cancelled 终态（worker 出队侧原子认领丢弃，保证不执行）；
+  已开始执行、已进入终态或未知 ID 返回 False，无任何副作用。配套：
+  - `TaskStatus` 新增 `"cancelled"` 终态，纳入 TTL 清理与容量淘汰
+    （Rust 状态存储终态判定同步扩展）
+  - `get_task_result` 对已取消任务抛 `concurrent.futures.CancelledError`
+    （BaseException 子类——不会被 `except Exception` 捕获，
+    与 `Future.result()` 口径一致）
+  - 已知边界：任务恰好被出队且其 running 状态尚未可见（批量刷新滞后）
+    的极小窗口内，cancel_task 可能返回 True 而任务实际已执行，
+    终态以 completed/failed 为准
 - `submit_task` 新增 `priority` 关键字参数，优先级队列正式接入主流程
   （此前 README 已宣传该用法，但 `priority` 实际会被透传给任务函数，
   不产生任何调度效果）

@@ -363,7 +363,8 @@ class TestTypeValidation:
         assert "running" in allowed
         assert "completed" in allowed
         assert "failed" in allowed
-        assert len(allowed) == 4
+        assert "cancelled" in allowed
+        assert len(allowed) == 5
 
     def test_task_tuple_types(self):
         """测试 TaskTuple 的类型"""

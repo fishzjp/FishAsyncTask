@@ -62,6 +62,7 @@ type BatchUpdateItem = (
     usize,
     bool,
     bool,
+    bool,
 );
 
 /// 分片任务状态存储
@@ -175,6 +176,7 @@ impl PyShardedTaskStatus {
         let task_id_owned = task_id.to_string();
         let is_completed = status_opt.as_deref() == Some("completed");
         let is_failed = status_opt.as_deref() == Some("failed");
+        let is_cancelled = status_opt.as_deref() == Some("cancelled");
 
         // 在释放 GIL 后执行 Rust 操作
         py.detach(|| {
@@ -192,7 +194,7 @@ impl PyShardedTaskStatus {
 
             // 如果任务已完成或失败，添加到过期堆
             // 使用 end_time + ttl 作为过期时间（Unix 时间戳）
-            if is_completed || is_failed {
+            if is_completed || is_failed || is_cancelled {
                 if let Some(et) = end_time {
                     let expiry_time = ExpiryTimestamp::new(et + self.ttl.as_secs_f64());
                     let mut heap = self.expiry_heaps[shard_idx].write();
@@ -230,6 +232,7 @@ impl PyShardedTaskStatus {
         let task_id_clone = task_id.clone();
         let is_completed = status == "completed";
         let is_failed = status == "failed";
+        let is_cancelled = status == "cancelled";
 
         py.detach(|| {
             let shard = &self.shards[shard_idx];
@@ -246,7 +249,7 @@ impl PyShardedTaskStatus {
 
             // 如果任务已完成或失败，添加到过期堆
             // 使用 end_time + ttl 作为过期时间（Unix 时间戳）
-            if is_completed || is_failed {
+            if is_completed || is_failed || is_cancelled {
                 if let Some(et) = end_time {
                     let expiry_time = ExpiryTimestamp::new(et + self.ttl.as_secs_f64());
                     let mut heap = self.expiry_heaps[shard_idx].write();
@@ -286,6 +289,7 @@ impl PyShardedTaskStatus {
             let shard_idx = self._get_shard_index(&task_id);
             let is_completed = status == "completed";
             let is_failed = status == "failed";
+            let is_cancelled = status == "cancelled";
 
             extracted_items.push((
                 task_id,
@@ -297,6 +301,7 @@ impl PyShardedTaskStatus {
                 shard_idx,
                 is_completed,
                 is_failed,
+                is_cancelled,
             ));
         }
 
@@ -315,6 +320,7 @@ impl PyShardedTaskStatus {
                 shard_idx,
                 is_completed,
                 is_failed,
+                is_cancelled,
             ) in extracted_items
             {
                 let shard = &self.shards[shard_idx];
@@ -330,7 +336,7 @@ impl PyShardedTaskStatus {
                 };
 
                 // 如果任务已完成或失败，添加到过期堆
-                if is_completed || is_failed {
+                if is_completed || is_failed || is_cancelled {
                     if let Some(et) = end_time {
                         let expiry_time = ExpiryTimestamp::new(et + ttl_secs);
                         let mut heap = self.expiry_heaps[shard_idx].write();
@@ -481,6 +487,7 @@ impl PyShardedTaskStatus {
                     .and_then(|v| v.extract::<String>().ok());
                 let is_completed = status_opt.as_deref() == Some("completed");
                 let is_failed = status_opt.as_deref() == Some("failed");
+                let is_cancelled = status_opt.as_deref() == Some("cancelled");
                 let shard_idx = self._get_shard_index(&task_id);
 
                 extracted_items.push((
@@ -497,6 +504,7 @@ impl PyShardedTaskStatus {
                     shard_idx,
                     is_completed,
                     is_failed,
+                    is_cancelled,
                 ));
             }
         }
@@ -506,11 +514,13 @@ impl PyShardedTaskStatus {
             let mut count = 0;
             let ttl_secs = self.ttl.as_secs_f64();
 
-            for (task_id, task_status, shard_idx, is_completed, is_failed) in extracted_items {
+            for (task_id, task_status, shard_idx, is_completed, is_failed, is_cancelled) in
+                extracted_items
+            {
                 let shard = &self.shards[shard_idx];
 
                 // 如果任务已完成或失败，添加到过期堆
-                if is_completed || is_failed {
+                if is_completed || is_failed || is_cancelled {
                     if let Some(et) = task_status.end_time {
                         let expiry_time = ExpiryTimestamp::new(et + ttl_secs);
                         let mut heap = self.expiry_heaps[shard_idx].write();

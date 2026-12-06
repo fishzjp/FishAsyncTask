@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Literal, Optional, Tuple, TypedDict, Uni
 # - args: 任务函数的位置参数（元组）
 # - kwargs: 任务函数的关键字参数（字典）
 TaskTuple = Tuple[str, Callable[..., Any], Tuple[Any, ...], Dict[str, Any]]
-TaskStatus = Literal["pending", "running", "completed", "failed"]
+TaskStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
 
 
 class TaskStatusDict(TypedDict, total=False):
@@ -29,7 +29,7 @@ class TaskStatusDict(TypedDict, total=False):
     所有可选字段都使用 Optional 注解，明确标识该字段可能为 None。
     """
 
-    status: Optional[TaskStatus]  # pending, running, completed, failed
+    status: Optional[TaskStatus]  # pending, running, completed, failed, cancelled
     submit_time: Optional[float]  # 任务提交时间（Unix时间戳）
     start_time: Optional[float]  # 任务开始执行时间（Unix时间戳）
     end_time: Optional[float]  # 任务结束时间（Unix时间戳）

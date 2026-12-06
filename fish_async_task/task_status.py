@@ -352,7 +352,7 @@ class ShardedTaskStatusWithExpiry:
             self.shards[shard_idx][task_id] = status
 
             # 如果任务已完成或失败，添加到过期时间堆
-            if status.get("status") in ("completed", "failed"):
+            if status.get("status") in ("completed", "failed", "cancelled"):
                 end_time = status.get("end_time")
                 if end_time:
                     expiry_time = end_time + self.ttl
@@ -782,7 +782,7 @@ class ShardedTaskStatusWithExpiry:
                 new_shards[new_shard_idx][task_id] = status
 
                 # 重新计算过期时间堆
-                if status.get("status") in ("completed", "failed"):
+                if status.get("status") in ("completed", "failed", "cancelled"):
                     end_time = status.get("end_time")
                     if end_time:
                         expiry_time = end_time + self.ttl
@@ -1096,6 +1096,89 @@ class ExceptionRegistry:
                 self._exceptions.clear()
 
 
+class PendingCancelRegistry:
+    """
+    待命任务取消注册表（墓碑 + 出队侧原子认领）
+
+    cancel_task 对尚未出队的任务写入墓碑；worker 出队后、执行前通过
+    claim() 原子认领——若任务已被标记取消则丢弃执行。两侧通过同一把
+    锁互斥，闭合"状态查询为 pending 但任务恰好已被出队"的竞态窗口。
+
+    与 Rust 优先级队列的惰性删除哲学一致：队列元素不可按 ID 移除，
+    由消费侧（出队后）丢弃。
+
+    线程安全说明：
+    - 内部使用锁保护，try_cancel/claim/release 可并发调用
+    - 条目生命周期：claim 写入认领 → release 移除（执行结束）；
+      或 try_cancel 写入墓碑 → claim 命中移除 / revert 撤回 / clear 清空
+    """
+
+    _CANCELLED = "cancelled"
+    _CLAIMED = "claimed"
+
+    def __init__(self) -> None:
+        self._entries: Dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def try_cancel(self, task_id: str) -> bool:
+        """
+        尝试写入取消墓碑
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            bool: True 表示墓碑写入成功（任务尚未被 worker 认领）；
+                False 表示任务已被 worker 认领（即将或正在执行）
+        """
+        with self._lock:
+            if task_id in self._entries:
+                return False
+            self._entries[task_id] = self._CANCELLED
+            return True
+
+    def claim(self, task_id: str) -> bool:
+        """
+        worker 出队侧原子认领
+
+        Args:
+            task_id: 任务ID
+
+        Returns:
+            bool: True 表示任务已被取消（命中墓碑并清除），应跳过执行；
+                False 表示认领成功，正常执行
+        """
+        with self._lock:
+            state = self._entries.get(task_id)
+            if state == self._CANCELLED:
+                del self._entries[task_id]
+                return True
+            self._entries[task_id] = self._CLAIMED
+            return False
+
+    def release(self, task_id: str) -> None:
+        """释放执行认领（任务执行结束时调用，防条目常驻）"""
+        with self._lock:
+            if self._entries.get(task_id) == self._CLAIMED:
+                del self._entries[task_id]
+
+    def revert(self, task_id: str) -> None:
+        """撤回尚未命中的取消墓碑（cancel_task 状态复查未过时调用）"""
+        with self._lock:
+            if self._entries.get(task_id) == self._CANCELLED:
+                del self._entries[task_id]
+
+    def discard(self, task_id: str) -> None:
+        """移除指定任务条目（状态清理路径调用）"""
+        with self._lock:
+            self._entries.pop(task_id, None)
+
+    def clear(self) -> None:
+        """清空全部条目"""
+        with self._lock:
+            self._entries.clear()
+
+
 class TaskStatusManager:
     """
     任务状态管理器
@@ -1170,6 +1253,9 @@ class TaskStatusManager:
 
         # 原始异常注册表（容量与状态上限一致，避免与状态清理行为脱节）
         self.exception_registry = ExceptionRegistry(max_capacity=max_task_status_count)
+
+        # 待命任务取消注册表（cancel_task 写墓碑，worker 出队侧原子认领丢弃）
+        self.pending_cancel_registry = PendingCancelRegistry()
 
         # 批量更新配置
         self._batch_size = batch_size if batch_size is not None else self.DEFAULT_BATCH_SIZE
@@ -1314,7 +1400,7 @@ class TaskStatusManager:
 
         Args:
             task_id: 任务ID
-            status: 任务状态（pending, running, completed, failed）
+            status: 任务状态（pending, running, completed, failed, cancelled）
             start_time: 任务开始时间（可选）
             end_time: 任务结束时间（可选）
             result: 任务执行结果（可选）
@@ -1325,6 +1411,7 @@ class TaskStatusManager:
             此方法会保留已存在的 start_time，除非明确提供新的 start_time。
         """
         if self._use_batch_update and self._batch_updater is not None:
+            # 使用批量更新（缓冲区延迟刷新，非立即可见）
             # 使用批量更新
             self._batch_updater.update(
                 task_id,
@@ -1347,6 +1434,43 @@ class TaskStatusManager:
                 submit_time=submit_time,
             )
 
+    def update_task_status_immediate(
+        self,
+        task_id: str,
+        status: TaskStatus,
+        start_time: Optional[float] = None,
+        end_time: Optional[float] = None,
+        result: Any = None,
+        error: Optional[str] = None,
+        submit_time: Optional[float] = None,
+    ) -> None:
+        """
+        立即写入任务状态（绕过批量缓冲，同步直达存储）
+
+        终态强一致写路径：调用返回后 get_task_status 立即可见。
+        供 cancel_task 等需要取消即生效的语义使用；调用方须自行
+        丢弃该任务在批量缓冲区中的旧更新（discard_task_status），
+        防止延迟刷新覆盖本写入。
+
+        Args:
+            task_id: 任务ID
+            status: 任务状态（pending, running, completed, failed, cancelled）
+            start_time: 任务开始时间（可选）
+            end_time: 任务结束时间（可选）
+            result: 任务执行结果（可选）
+            error: 错误信息（可选）
+            submit_time: 任务提交时间（可选，仅用于pending状态）
+        """
+        self._do_update_task_status(
+            task_id,
+            status,
+            start_time=start_time,
+            end_time=end_time,
+            result=result,
+            error=error,
+            submit_time=submit_time,
+        )
+
     def get_task_status(self, task_id: str) -> Optional[TaskStatusDict]:
         """
         获取任务状态
@@ -1368,10 +1492,12 @@ class TaskStatusManager:
         """
         if task_id:
             self.exception_registry.clear(task_id)
+            self.pending_cancel_registry.discard(task_id)
             self.sharded_status.remove_status(task_id)
             self.logger.info(f"已清除任务状态: {task_id}")
         else:
             self.exception_registry.clear()
+            self.pending_cancel_registry.clear()
             count = self.sharded_status.get_total_count()
             self.sharded_status.clear_all()
             self.logger.info(f"已清除所有任务状态记录（共 {count} 条）")
