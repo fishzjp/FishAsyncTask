@@ -110,6 +110,12 @@
   或检查具体异常类型。另：被中断（KeyboardInterrupt）的任务仍走 `RuntimeError`
   回退路径，状态消息保持“任务被中断”
 
+### 性能
+- 任务执行路径上的注册表操作去锁、去空转：取消认领（`claim` /
+  `release`）改为单个原子字典操作，不再取注册表的锁；任务完成时的
+  句柄回填（`FutureRegistry.resolve*`）在没有等待者时直接返回。
+  取消与句柄的语义不变（取消侧写墓碑仍与出队认领互斥）
+
 ### 修复
 - 修复任务函数抛 `SystemExit` 等 `BaseException` 子类（自定义控制流
   异常、`GeneratorExit`、`asyncio.CancelledError` 等）导致 worker 线程
