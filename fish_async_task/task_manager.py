@@ -621,7 +621,7 @@ class TaskManager:
             >>> done, pending = manager.wait(task_ids, timeout=5)
             >>> done, _ = manager.wait(task_ids, return_when="FIRST_COMPLETED")
         """
-        future_to_id = {self.get_future(tid): tid for tid in task_ids}
+        future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
         done, _ = _wait(list(future_to_id), timeout=timeout, return_when=return_when)
         done_ids = {future_to_id[fut] for fut in done}
         # stdlib wait 按 CANCELLED_AND_NOTIFIED/FINISHED 分区；两步取消
@@ -661,7 +661,7 @@ class TaskManager:
             >>> for tid in manager.as_completed(task_ids, timeout=30):
             ...     print(tid, manager.get_task_result(tid))
         """
-        future_to_id = {self.get_future(tid): tid for tid in task_ids}
+        future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
         for future in _as_completed(list(future_to_id), timeout=timeout):
             yield future_to_id[future]
 
