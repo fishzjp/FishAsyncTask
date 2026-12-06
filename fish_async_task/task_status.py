@@ -1410,6 +1410,10 @@ class TaskStatusManager:
         # 句柄取消委托由 TaskManager 构造完成后注入）
         self.future_registry = FutureRegistry()
 
+        # 关闭标志：shutdown 清空存储前置位，此后迟到状态写入一律丢弃
+        # （防 in-flight 任务把"幽灵复活"状态写回已清空的表）
+        self._closed = False
+
         # 批量更新配置
         self._batch_size = batch_size if batch_size is not None else self.DEFAULT_BATCH_SIZE
         self._batch_flush_interval = (
@@ -1468,6 +1472,13 @@ class TaskStatusManager:
             error: 错误信息（可选）
             submit_time: 任务提交时间（可选）
         """
+        # shutdown 后拒写（幽灵复活防护）：shutdown 已清空存储，in-flight
+        # 任务迟到的终态写入会把"复活"状态写回已清空的表。写入路径全部
+        # 收敛于此（批量 flush 回调与直写入口共用），一处判断全覆盖。
+        if self._closed:
+            self.logger.debug("状态管理器已关闭，丢弃任务 %s 的迟到状态写入: %s", task_id, status)
+            return
+
         # 获取当前状态（如果存在）
         current_status = self.sharded_status.get_status(task_id) or {}
 
@@ -1756,6 +1767,17 @@ class TaskStatusManager:
             pending_count = self._batch_updater.shutdown()
             self._batch_updater = None
         return pending_count
+
+    def close(self) -> None:
+        """
+        关闭写入面（TaskManager.shutdown 在清空存储之前调用）
+
+        置位后 ``_do_update_task_status`` 丢弃一切迟到写入：shutdown 的
+        有界 join 超时返回后仍可能有 in-flight 任务在后台完成，若不拒写，
+        其终态会把"幽灵复活"状态写回已清空的状态表。先关写入面、后清空，
+        保证清空之后不再有任何写入落库。
+        """
+        self._closed = True
 
     def get_pending_update_count(self) -> int:
         """
