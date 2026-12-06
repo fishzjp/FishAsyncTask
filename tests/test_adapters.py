@@ -39,6 +39,34 @@ class TestRustAvailability:
         assert result1 == result2
 
 
+class TestRustFallbackSelection:
+    """无 Rust 扩展时必须回落到 Python 实现（回归：fallback 曾为不可达死代码）"""
+
+    def test_priority_queue_falls_back_without_rust(self, monkeypatch):
+        """扩展缺失时优先级队列选 Python 实现，而不是选中 None 符号的 Rust 适配器崩溃"""
+        import fish_async_task._rust as rust_mod
+
+        # 模拟真实无扩展环境：_rust 自身吞掉 ImportError 后置 False
+        monkeypatch.setattr(rust_mod, "_RUST_AVAILABLE", False)
+        queue = get_priority_queue(10)
+        assert isinstance(queue, _PythonPriorityTaskQueueAdapter)
+
+    def test_sharded_store_falls_back_without_rust(self, monkeypatch):
+        """扩展缺失时状态存储选 Python 实现"""
+        import fish_async_task._rust as rust_mod
+
+        monkeypatch.setattr(rust_mod, "_RUST_AVAILABLE", False)
+        store = get_sharded_status_store()
+        assert isinstance(store, _PythonShardedTaskStatusAdapter)
+
+    def test_is_rust_available_reflects_missing_extension(self, monkeypatch):
+        """扩展缺失时 is_rust_available() 返回 False（回归：曾恒 True 谎报）"""
+        import fish_async_task._rust as rust_mod
+
+        monkeypatch.setattr(rust_mod, "_RUST_AVAILABLE", False)
+        assert is_rust_available() is False
+
+
 class TestShardedTaskStatusAdapter:
     """测试分片状态存储适配器"""
 

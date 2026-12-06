@@ -17,20 +17,27 @@ if TYPE_CHECKING:
         PyTaskDependencyManager,
     )
 
-# 尝试导入 Rust 实现
+# 尝试导入 Rust 实现。
+# 注意：_rust 模块自身会吞掉 _core 扩展的 ImportError（把缺失符号置 None），
+# 所以"能否导入 _rust"不等于"扩展可用"；可用性必须以 _rust.is_rust_available()
+# 为准（运行时查询，保持与符号实际状态一致），否则扩展缺失时各 create() 会
+# 选中持有 None 符号的 Rust 适配器，在调用处崩溃（TypeError: NoneType is not
+# callable），纯 Python 回退沦为死代码。
 try:
     from ._rust import (
         PyPriorityTaskQueue,
         PyShardedTaskStatus,
         PyTaskDependencyManager,
     )
-
-    _RUST_AVAILABLE = True
+    from ._rust import is_rust_available as _rust_available
 except ImportError:
-    _RUST_AVAILABLE = False
     PyShardedTaskStatus = None
     PyPriorityTaskQueue = None
     PyTaskDependencyManager = None
+
+    def _rust_available() -> bool:
+        """Rust 模块整体缺失时固定不可用"""
+        return False
 
 
 from .performance.priority_queue import PriorityTaskQueue as PythonPriorityTaskQueue
@@ -58,7 +65,7 @@ class ShardedTaskStatusAdapter:
         Returns:
             状态存储实例（Rust 或 Python 实现）
         """
-        if _RUST_AVAILABLE:
+        if _rust_available():
             return _RustShardedTaskStatusAdapter(shard_count, ttl)
         else:
             return _PythonShardedTaskStatusAdapter(shard_count, ttl)
@@ -220,7 +227,7 @@ class PriorityTaskQueueAdapter:
         Returns:
             优先级队列实例（Rust 或 Python 实现）
         """
-        if _RUST_AVAILABLE:
+        if _rust_available():
             return _RustPriorityTaskQueueAdapter(maxsize)
         else:
             return _PythonPriorityTaskQueueAdapter(maxsize)
@@ -357,4 +364,4 @@ def get_priority_queue(maxsize: int = 1000) -> PriorityTaskQueueAdapter:
 
 def is_rust_available() -> bool:
     """检查 Rust 扩展是否可用"""
-    return _RUST_AVAILABLE
+    return _rust_available()
