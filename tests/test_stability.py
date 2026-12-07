@@ -3,7 +3,7 @@
 锁定生命周期缺陷的修复，逐项独立验收：
 - 任务函数抛 SystemExit 等异常：按普通任务失败处理（落 failed 终态、
   get_task_result 重抛原始异常、worker 存活、池不瘫痪）；
-  KeyboardInterrupt 既有"记录 + 上抛"行为不回退
+  KeyboardInterrupt 记为失败（"任务被中断"），执行它的 worker 不退出
 - shutdown 后状态表稳定：in-flight 任务迟到的终态写入被丢弃，不会
   出现"幽灵复活"，其等待者仍能拿到结果
 - shutdown 后 submit 拒收（与 ThreadPoolExecutor 对齐）：RuntimeError，
@@ -23,6 +23,11 @@ from fish_async_task import TaskManager
 from fish_async_task.task_status import FutureRegistry
 
 _TERMINAL = ("completed", "failed", "cancelled")
+
+
+def _live_workers() -> int:
+    """还活着的后台工作线程数（按线程名统计）"""
+    return sum(1 for thread in threading.enumerate() if thread.name.startswith("TaskWorker"))
 
 
 def _wait_terminal(manager: TaskManager, task_id: str, timeout: float = 10.0) -> dict:
@@ -46,6 +51,10 @@ class _AbortTask(BaseException):
 
 def _raise_sysexit(code: int) -> None:
     raise SystemExit(code)
+
+
+def _quick_task(value: str) -> str:
+    return value
 
 
 def _raise_custom_base_exception() -> None:
@@ -136,19 +145,33 @@ class TestTaskBaseException:
         finally:
             manager.shutdown()
 
-    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-    def test_keyboardinterrupt_behavior_preserved(self):
-        """KeyboardInterrupt 既有行为不回退：记录"任务被中断"+ failed 终态
-
-        filterwarnings：re-raise 的进程级中断语义保持，KI 从 worker 线程
-        穿出产生的线程未处理异常警告是该行为的伴生现象，非回归。
-        """
+    def test_keyboardinterrupt_records_failure(self):
+        """KeyboardInterrupt：任务记为失败（"任务被中断"），异常不再从线程里穿出"""
         manager = TaskManager(instance_key="stab_keyboardinterrupt")
         try:
             task_id = manager.submit_task(_raise_keyboard_interrupt)
             status = _wait_terminal(manager, task_id)
             assert status["status"] == "failed"
             assert status["error"] == "任务被中断"
+        finally:
+            manager.shutdown()
+
+    def test_keyboardinterrupt_keeps_worker_alive(self):
+        """任务函数抛 KeyboardInterrupt：执行它的线程不退出，之后的任务照常执行
+
+        默认只有 1 个后台线程。它要是跟着异常退出了，之后提交的任务就没有
+        线程去执行，等它的代码会一直等到超时。
+        """
+        manager = TaskManager(instance_key="stab_ki_worker")
+        try:
+            interrupted = manager.submit_task(_raise_keyboard_interrupt)
+            status = _wait_terminal(manager, interrupted)
+            assert status["status"] == "failed"
+            assert status["error"] == "任务被中断"
+
+            follow = manager.submit_task(_quick_task, "still-alive")
+            assert manager.get_task_result(follow, timeout=5) == "still-alive"
+            assert _live_workers() >= 1, "常驻的那个后台线程还在"
         finally:
             manager.shutdown()
 
