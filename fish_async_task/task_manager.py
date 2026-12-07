@@ -524,6 +524,10 @@ class TaskManager:
             - 不影响尚未出队的已取消任务：它们在出队时照常被丢弃，
               不会因为状态记录被清除而执行
         """
+        # 先排空状态缓冲再清除：任务刚结束时它的 running / completed 更新
+        # 可能还在批量缓冲里。不排空的话，清除之后这些更新才落库，把刚清掉
+        # 的记录写回来
+        self._flush_status_pipeline()
         self.status_manager.clear_task_status(task_id)
 
     def _resolve_registered_future(self, task_id: str, status: TaskStatusDict) -> None:
@@ -853,11 +857,14 @@ class TaskManager:
             self.status_manager.pending_cancel_registry.revert(task_id)
             return False
 
-        # 先丢弃缓冲区中该任务尚待刷新的早期更新（如 pending），
-        # 防止其延迟刷新覆盖下方 cancelled 终态；再同步直写，
-        # 保证本方法返回后 get_task_status 立即可见 cancelled
+        # 丢弃缓冲区中该任务尚待刷新的早期更新（如 pending）并移除旧记录，
+        # 防止其延迟刷新覆盖下方 cancelled 终态；再同步直写，保证本方法
+        # 返回后 get_task_status 立即可见 cancelled。旧记录里有提交时间，
+        # 删掉之后要在这里写回去
         self.status_manager.discard_task_status(task_id)
-        self.status_manager.update_task_status_immediate(task_id, "cancelled", end_time=time.time())
+        self.status_manager.update_task_status_immediate(
+            task_id, "cancelled", end_time=time.time(), submit_time=current.get("submit_time")
+        )
         # 即时终结在飞等待句柄（Future 等待者以 CancelledError 唤醒）
         self.status_manager.future_registry.resolve_cancelled(task_id)
         self.logger.info(f"任务 {task_id} 已取消（待命中）")
