@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### 新增
+- `is_rust_available()` 从包顶层导出：返回状态存储与优先级队列是否走 Rust
+  实现（`False` 时自动退回纯 Python 实现，API 不变）。此前只能从私有模块
+  `fish_async_task._rust` 导入
 - `TaskManager.get_cancel_event(task_id) -> Optional[threading.Event]` 与
   模块级 `current_task_id`（`ContextVar`）：协作式检查点的最小公开面。
   配置 `TASK_TIMEOUT` 后，任务函数内可取到自身 task_id 并查询其协作
@@ -143,7 +146,9 @@
   直接超容入队的缺陷（`maxsize` 此前形同虚设），并支持 `timeout`
 - 修复纯 Python 优先级队列 `put/get` 阻塞与超时语义错误
 - 修复 Rust 优先级队列适配器 `_tasks` 字典只增不减的内存泄漏
-- 队列空/满异常统一为标准库 `queue.Empty` / `queue.Full`
+- 任务通道 `TaskChannel` 的空/满异常统一为标准库 `queue.Empty` /
+  `queue.Full`；`submit_task` 对外抛的仍是 `TaskQueueFullError`（队列满，
+  含阻塞等待超时），它不是 `queue.Full` 的子类
 - 修复 `check_cancelled_periodically` 无限循环阻塞调用线程的问题，
   现在立即返回检查结果，节流逻辑交由调用方控制
 - 新增 `CancellationManager.get_task(task_id)` 访问器，
@@ -165,6 +170,14 @@
   `args=`/`kwargs=` 透传写法；配置文档改为描述真实的环境变量
   （`TASK_STATUS_TTL`/`MAX_TASK_STATUS_COUNT`/`TASK_CLEANUP_INTERVAL`/
   `TASK_TIMEOUT`）与内置默认值
+- README 按当前 API 重写。删去没有接入 `TaskManager` 的功能声明（任务依赖、
+  配置热重载、性能监控、资源管理）；更正"任务失败抛 `RuntimeError`"（实为
+  重抛任务自己的异常）与队列满时的异常类型；安装一节列出预编译包覆盖的
+  平台。此前的快速开始按阅读顺序连起来跑，第二段就会抛
+  `RuntimeError`（上一段的 `with` 已关闭共享实例），现已理顺
+- README 与公开文档页里的 Python 代码块进入测试（`tests/test_doc_examples.py`）：
+  每一页的代码块按先后顺序拼成一个脚本，在子进程里实际执行，文档与代码
+  脱节时 CI 失败
 
 ### 移除
 - `TaskExecutor.cleanup_timed_out_tasks`：全仓零调用的死方法；超时任务
