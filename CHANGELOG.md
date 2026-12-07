@@ -41,8 +41,8 @@
   - 出队认领先于任何状态写入：`cancel_task` 返回 `True` 的任务不会被
     worker 执行，不受 running 状态批量刷新滞后的影响；返回 `False` 表示
     任务已被 worker 认领（即将或正在执行）或已是终态
-  - 已知边界：取消成功之后、worker 出队之前调用 `clear_task_status`
-    清掉该任务的状态，取消标记随之清除，任务会照常执行
+  - 取消成功之后再清除状态记录（`clear_task_status`，单个或全部）不影响
+    取消：任务在出队时照常被丢弃
 - `TaskManager.wait(task_ids, timeout=None, return_when="ALL_COMPLETED")`：
   批量等待任务到达终态，返回 `(已完成ID集合, 未完成ID集合)`。事件驱动
   （基于 `get_future` 句柄委托 stdlib `concurrent.futures.wait`），
@@ -119,6 +119,14 @@
   取消与句柄的语义不变（取消侧写墓碑仍与出队认领互斥）
 
 ### 修复
+- 修复 `cancel_task` 的状态复查与 worker 出队恰好并发时，撤回取消标记可能
+  抛 `KeyError` 的问题（上一条性能改动引入：出队认领不再取锁之后，
+  "先查再删"的两步之间墓碑可能已被认领清掉）。撤回改为落空即可
+- 修复取消成功之后、worker 出队之前调用 `clear_task_status`（单个或全部）
+  会让已取消的待命任务复活的问题：清除状态记录时曾连取消标记一起清掉，
+  任务在出队时照常执行（终态为 completed / failed）。现在清除状态记录
+  只清运行中任务的认领标记、保留尚未出队任务的取消标记，后者由 worker
+  出队认领时清除；`shutdown()` 在清空队列后整体清空取消注册表
 - 修复任务函数抛 `SystemExit` 等 `BaseException` 子类（自定义控制流
   异常、`GeneratorExit`、`asyncio.CancelledError` 等）导致 worker 线程
   静默死亡、状态冻结于 running、等待句柄永不回填的问题（`min_workers=1`
@@ -144,8 +152,7 @@
 ### 文档
 - 更正 `cancel_task` 的边界说明：此前写成"任务恰好被出队且 running 尚未
   可见时，可能返回 True 而任务实际已执行"，与实现不符——出队认领先于
-  状态写入，不受刷新滞后影响；实际存在的边界是"取消后、出队前清除
-  状态记录会让任务照常执行"
+  状态写入，`cancel_task` 返回 `True` 的任务不会执行
 - 修正 README 性能表述与自家基线数据不符的问题（"2-4x" → 实测 1.08-2.16x）
 - 澄清内存对比的测量口径：tracemalloc 只统计 Python 堆，
   不能得出"~100% 节省"的结论

@@ -1102,21 +1102,28 @@ class PendingCancelRegistry:
     待命任务取消注册表（墓碑 + 出队侧原子认领）
 
     cancel_task 对尚未出队的任务写入墓碑；worker 出队后、执行前通过
-    claim() 原子认领——若任务已被标记取消则丢弃执行。两侧通过同一把
-    锁互斥，闭合"状态查询为 pending 但任务恰好已被出队"的竞态窗口。
+    claim() 原子认领——若任务已被标记取消则丢弃执行。两侧各自是单个
+    原子操作，互相排斥，闭合"状态查询为 pending 但任务恰好已被出队"的
+    竞态窗口。
 
     与 Rust 优先级队列的惰性删除哲学一致：队列元素不可按 ID 移除，
     由消费侧（出队后）丢弃。
 
+    条目自清理，清除状态记录时不要动墓碑：墓碑由 worker 出队认领时
+    清除，认领标记由任务结束时释放。清掉尚未出队任务的墓碑会让它复活
+    （取消返回过 True 却照常执行）。只有队列被整体清空之后（shutdown）
+    才整体清空注册表。
+
     线程安全说明：
     - claim / release 在每个任务的执行路径上，不取锁：各自是单个原子
       字典操作（dict.setdefault / dict.pop）
-    - try_cancel / revert / discard / clear 是稀有侧，在锁内执行
+    - try_cancel / revert / discard_claimed / clear 是稀有侧，在锁内执行
     - **两侧的每个操作都必须保持为单个原子操作**：任何一侧拆成"先查
       再写"，另一侧就能插进中间，重新打开"取消返回 True 而任务照常
       执行"的窗口。锁只串行化稀有侧，不再与 claim / release 互斥
     - 条目生命周期：claim 写入认领 → release 移除（执行结束）；
-      或 try_cancel 写入墓碑 → claim 命中移除 / revert 撤回 / clear 清空
+      或 try_cancel 写入墓碑 → claim 命中移除 / revert 撤回 /
+      discard_claimed 清认领标记（墓碑留下）/ clear 整体清空
     """
 
     _CANCELLED = "cancelled"
@@ -1174,15 +1181,25 @@ class PendingCancelRegistry:
         """撤回尚未命中的取消墓碑（cancel_task 状态复查未过时调用）"""
         with self._lock:
             if self._entries.get(task_id) == self._CANCELLED:
-                del self._entries[task_id]
+                # 用 pop 而不是 del：预查与删除之间，worker 可能已经认领
+                # 并清掉了这个墓碑（claim 不取锁）
+                self._entries.pop(task_id, None)
 
-    def discard(self, task_id: str) -> None:
-        """移除指定任务条目（状态清理路径调用）"""
+    def discard_claimed(self) -> None:
+        """移除全部认领标记，保留墓碑（清除全部状态记录时调用）
+
+        认领标记属于运行中的任务，留着也会在任务结束时由 release 释放；
+        墓碑属于尚未出队的已取消任务，清掉会让它们在出队时照常执行。
+        """
         with self._lock:
-            self._entries.pop(task_id, None)
+            # 用 pop 而不是 del：列表推导与删除之间，worker 的 release
+            # （不取锁）可能已经把某个认领标记清掉
+            claimed = [tid for tid, state in self._entries.items() if state == self._CLAIMED]
+            for task_id in claimed:
+                self._entries.pop(task_id, None)
 
     def clear(self) -> None:
-        """清空全部条目"""
+        """清空全部条目（仅在队列被整体清空之后调用：shutdown）"""
         with self._lock:
             self._entries.clear()
 
@@ -1673,17 +1690,23 @@ class TaskStatusManager:
         """
         清除指定任务状态或所有任务状态
 
+        不影响尚未出队的已取消任务：它们的墓碑留在取消注册表里，由
+        worker 出队认领时清除，任务照常被丢弃。清除状态记录不会让一个
+        cancel_task 返回过 True 的任务复活。
+
         Args:
             task_id: 要清除的任务ID。如果为None，则清除所有任务状态。
         """
         if task_id:
             self.exception_registry.clear(task_id)
-            self.pending_cancel_registry.discard(task_id)
+            # 不动取消注册表：清掉墓碑会让尚未出队的已取消任务复活；
+            # 运行中任务的认领标记在其结束时自行释放
             self.sharded_status.remove_status(task_id)
             self.logger.info(f"已清除任务状态: {task_id}")
         else:
             self.exception_registry.clear()
-            self.pending_cancel_registry.clear()
+            # 只清认领标记，墓碑留下（理由同上）
+            self.pending_cancel_registry.discard_claimed()
             count = self.sharded_status.get_total_count()
             self.sharded_status.clear_all()
             self.logger.info(f"已清除所有任务状态记录（共 {count} 条）")
@@ -1798,8 +1821,13 @@ class TaskStatusManager:
         有界 join 超时返回后仍可能有 in-flight 任务在后台完成，若不拒写，
         其终态会把"幽灵复活"状态写回已清空的状态表。先关写入面、后清空，
         保证清空之后不再有任何写入落库。
+
+        同时整体清空取消注册表：队列此时已被清空，残留的墓碑不会再被
+        出队认领清除（清除状态记录的路径为了不让已取消的任务复活，
+        是不动墓碑的）。
         """
         self._closed = True
+        self.pending_cancel_registry.clear()
 
     def get_pending_update_count(self) -> int:
         """

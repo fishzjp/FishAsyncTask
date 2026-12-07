@@ -135,6 +135,19 @@ class _Probed(dict):
         return found
 
 
+class _ProbedAfterGet(dict):
+    """条目表的替身："预查"（get）返回之后立刻执行一次回调"""
+
+    def __init__(self, after_get):
+        super().__init__()
+        self._after_get = after_get
+
+    def get(self, key, default=None):
+        value = super().get(key, default)
+        self._after_get(key)
+        return value
+
+
 class _Traced(dict):
     """条目表的替身：记录注册表对它的每一步访问"""
 
@@ -212,6 +225,24 @@ class TestCancelProtocolIsAtomic:
         registry.release("t1")
         assert traced.trace == ["pop"]
         assert dict(traced) == {}
+
+    def test_revert_tolerates_a_claim_landing_between_its_check_and_its_delete(self):
+        """撤回墓碑：预查到墓碑之后、删除之前，worker 可能已认领并清掉它
+
+        那时删除必须落空而不是抛错——revert 在 cancel_task 的调用栈里，
+        claim 不取锁，锁挡不住这个交错。
+        """
+        registry = PendingCancelRegistry()
+        assert registry.try_cancel("t1") is True
+        claims = []
+        probed = _ProbedAfterGet(lambda key: claims.append(registry.claim(key)))
+        probed.update(registry._entries)
+        registry._entries = probed
+
+        registry.revert("t1")
+
+        assert claims == [True]
+        assert dict(probed) == {}
 
 
 class TestCancelProtocolConcurrent:
