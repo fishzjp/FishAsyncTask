@@ -136,6 +136,29 @@ class TestCancelPendingTask:
             barrier.set()
             manager.shutdown()
 
+    def test_cancel_pending_keeps_submit_time(self, bounded_pool):
+        """取消待命任务后，状态记录保留提交时间"""
+        manager = TaskManager()
+        try:
+            gate = threading.Event()
+            blockers = [manager.submit_task(gate.wait) for _ in range(4)]
+            _wait_pool_saturated(manager, blockers)
+
+            victim = manager.submit_task(abs, -1)
+            before = manager.get_task_status(victim)
+            assert before["status"] == "pending"
+            assert "submit_time" in before
+
+            assert manager.cancel_task(victim) is True
+
+            after = manager.get_task_status(victim)
+            assert after["status"] == "cancelled"
+            assert after["submit_time"] == before["submit_time"]
+            assert after["end_time"] >= before["submit_time"]
+        finally:
+            gate.set()
+            manager.shutdown()
+
 
 class TestCancelRunningTask:
     """验收 2：取消运行中任务"""
