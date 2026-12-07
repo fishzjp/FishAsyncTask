@@ -10,6 +10,10 @@ README 与公开文档页（docs/public/）里的 Python 代码块，按页内�
 - 一页之内的代码块共享一个进程，自上而下依次执行（读者也是这样读的）
 - 不打算执行的代码块，语言标记里写 no-run，并在块内第一行写 ``# no-run: 原因``
 - 子进程以隔离模式启动，sys.path 只指向本仓库，避免被别处的安装抢走导入
+
+另一条规矩：正文和列表项一段写在一行里，不按宽度硬换行。Markdown 把段内的
+换行渲染成一个空格，中文句子硬换行之后每处换行都多出一个空格。规则与拼接
+实现在 scripts/doc_text.py，生成的 API 页面靠它在生成时拼回去。
 """
 
 import os
@@ -25,7 +29,12 @@ import pytest
 import fish_async_task
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import doc_text  # noqa: E402
+
 README = ROOT / "README.md"
+CHANGELOG = ROOT / "CHANGELOG.md"
 PUBLIC_DOCS = ROOT / "docs" / "public"
 RUN_LANGUAGES = {"python", "py"}
 SKIP_MARK = "no-run"
@@ -194,6 +203,29 @@ def test_doc_page_examples_run(page: Path) -> None:
     assert result.returncode == 0, (
         f"{page.relative_to(ROOT)} 的示例进程以 {result.returncode} 退出\n{where}\n"
         f"--- stderr 末尾 ---\n{result.stderr[-3000:]}\n--- stdout 末尾 ---\n{result.stdout[-2000:]}"
+    )
+
+
+def wrap_checked_pages() -> List[Path]:
+    """正文不许硬换行的文件：README、CHANGELOG（嵌进站点）和公开文档页"""
+    found = [README, CHANGELOG]
+    if PUBLIC_DOCS.is_dir():
+        found.extend(sorted(path for path in PUBLIC_DOCS.rglob("*.md")))
+    return found
+
+
+@pytest.mark.parametrize("page", wrap_checked_pages(), ids=lambda path: str(path.relative_to(ROOT)))
+def test_prose_is_not_hard_wrapped(page: Path) -> None:
+    """段内硬换行会在中文句子里多出空格；一段写在一行里"""
+    text = page.read_text(encoding="utf-8")
+    wrapped = doc_text.wrapped_lines(text)
+    lines = text.splitlines()
+    detail = "\n".join(
+        f"  第 {number} 行：{lines[number - 1].strip()[:60]}" for number in wrapped[:5]
+    )
+    assert not wrapped, (
+        f"{page.relative_to(ROOT)} 有 {len(wrapped)} 行是上一行的续行。"
+        f"把同一段的各行并成一行（中文与英文、代码之间留一个空格）：\n{detail}"
     )
 
 

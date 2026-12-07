@@ -7,11 +7,9 @@
 [![Python](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**进程内的任务队列**：把函数提交进去，按 ID 查状态、等结果、排优先级、取消还没
-开始的任务。基于线程池，带背压和自动伸缩，状态存储与优先级队列用 Rust 实现。
+**进程内的任务队列**：把函数提交进去，按 ID 查状态、等结果、排优先级、取消还没开始的任务。基于线程池，带背压和自动伸缩，状态存储与优先级队列用 Rust 实现。
 
-它和标准库的 `ThreadPoolExecutor` 解决同一类问题。需要下面至少一样时选它；
-只是"跑一个函数、拿回 Future"，标准库就够：
+它和标准库的 `ThreadPoolExecutor` 解决同一类问题。需要下面至少一样时选它；只是"跑一个函数、拿回 Future"，标准库就够：
 
 - **按 ID 查询**：任何线程都能凭任务 ID 查状态、取结果，不必持有 Future 对象
 - **优先级**：重要的任务先跑
@@ -88,8 +86,7 @@ manager.submit_task(urgent, priority=1)  # 数字越小越先执行，默认 5
 manager.submit_task(deferrable, priority=10)
 ```
 
-只有在 worker 忙不过来、队列里有积压时才分先后。`priority` 是 `submit_task` 的保留
-参数，不会传给任务函数。
+只有在 worker 忙不过来、队列里有积压时才分先后。`priority` 是 `submit_task` 的保留参数，不会传给任务函数。
 
 ### 取消还没开始的任务
 
@@ -118,8 +115,7 @@ print(manager.cancel_task(running_id))  # False：已经在执行，取消不了
 
 ### 队列满的时候
 
-队列默认最多排 1000 个任务。默认是非阻塞提交：队列满时立即抛 `TaskQueueFullError`
-（它不是 `queue.Full` 的子类）。
+队列默认最多排 1000 个任务。默认是非阻塞提交：队列满时立即抛 `TaskQueueFullError`（它不是 `queue.Full` 的子类）。
 
 ```python
 from fish_async_task import TaskQueueFullError
@@ -161,9 +157,7 @@ print(manager.get_task_result(slow_id))  # None：等它跑完
 
 ### 超时后让任务自己退出
 
-线程没法被强制终止。"任务超时"做的是两件事：等待方到点收到 `TimeoutError`，任务
-收到一个取消事件，由任务自己决定何时退出。超时时间用环境变量 `TASK_TIMEOUT`
-配置，必须在创建实例之前设置。
+线程没法被强制终止。"任务超时"做的是两件事：等待方到点收到 `TimeoutError`，任务收到一个取消事件，由任务自己决定何时退出。超时时间用环境变量 `TASK_TIMEOUT` 配置，必须在创建实例之前设置。
 
 ```python
 import os
@@ -209,9 +203,7 @@ timed.shutdown()
 
 ## 线程数与生命周期
 
-工作线程从 1 个起步，按积压自动伸缩，上限是 `max(4, CPU 核数 × 4)`。纯 Python 的
-短任务是个例外：加线程只会加剧 GIL 争用，池子会先探测线程之间有没有争用，有就
-不再扩。线程数、队列上限这类参数目前通过子类覆盖类属性来设置：
+工作线程从 1 个起步，按积压自动伸缩，上限是 `max(4, CPU 核数 × 4)`。纯 Python 的短任务是个例外：加线程只会加剧 GIL 争用，池子会先探测线程之间有没有争用，有就不再扩。线程数、队列上限这类参数目前通过子类覆盖类属性来设置：
 
 ```python
 class FixedPool(TaskManager):
@@ -226,8 +218,7 @@ print(pool.min_workers, pool.max_workers)  # 4 4
 pool.shutdown()
 ```
 
-每个 `instance_key` 对应一个共享实例。`shutdown` 幂等，之后不再接收任务；需要重建
-时先销毁：
+每个 `instance_key` 对应一个共享实例。`shutdown` 幂等，之后不再接收任务；需要重建时先销毁：
 
 ```python
 with TaskManager(instance_key="report") as report:  # 退出时自动 shutdown
@@ -245,17 +236,11 @@ report.shutdown()
 manager.shutdown()
 ```
 
-`shutdown` 最多等运行中的任务 2 秒，还在跑的任务会继续到自然结束；仍在排队的任务
-不会执行。状态记录默认保留 1 小时、容量上限 1 万条，清理线程每隔 5 分钟清掉过期
-和超额的记录；记录被清掉后 `get_task_result` 抛 `ValueError`。
+`shutdown` 最多等运行中的任务 2 秒，还在跑的任务会继续到自然结束；仍在排队的任务不会执行。状态记录默认保留 1 小时、容量上限 1 万条，清理线程每隔 5 分钟清掉过期和超额的记录；记录被清掉后 `get_task_result` 抛 `ValueError`。
 
 ## 性能
 
-Rust 实现的是状态存储和优先级队列；提交、调度、结果回填仍由 Python 编排。所以
-端到端的开销主要取决于 GIL 下的 Python 代码，Rust 核心带来的不是数量级的提速。
-各类负载下的相对表现随机器和任务形态变化很大，这里不列数字。想在自己的机器上
-量：克隆仓库后运行下面的命令，它用相同的任务函数对比本库与标准库
-`ThreadPoolExecutor`，全部结果如实输出，包括本库落后的项。
+Rust 实现的是状态存储和优先级队列；提交、调度、结果回填仍由 Python 编排。所以端到端的开销主要取决于 GIL 下的 Python 代码，Rust 核心带来的不是数量级的提速。各类负载下的相对表现随机器和任务形态变化很大，这里不列数字。想在自己的机器上量：克隆仓库后运行下面的命令，它用相同的任务函数对比本库与标准库 `ThreadPoolExecutor`，全部结果如实输出，包括本库落后的项。
 
 ```bash
 pip install pebble
