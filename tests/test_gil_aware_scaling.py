@@ -715,6 +715,16 @@ def _drained(manager: WorkerManager, timeout: float = 10.0) -> None:
         )
 
 
+def _settle_checks_skip_episode_reset(am: AdaptiveWorkerManager) -> None:
+    """探测已开之后调用：随后的结算检查不按轮间隔另起一轮
+
+    轮间隔之外的检查会被当成新一轮积压，未结算的探测连同已采到的样本
+    一并清零。测试主线程可能来迟（CI runner 卡顿可达秒级），而探测开启
+    之后的检查只用来结算；"隔了一轮"的判定在开探测之前已经断言过
+    """
+    am.EPISODE_GAP = 30.0  # 远大于各测试的结算期限（2 秒）
+
+
 def _contention_report(am: AdaptiveWorkerManager) -> str:
     reads = {
         key: (round(value, 3) if value is not None else None)
@@ -956,6 +966,7 @@ class TestGilAwareScalingIntegration:
             wm.scale_up_workers_if_needed()
 
             assert len(wm.worker_threads) == 2, "短任务积压：先只加 1 个探测 worker"
+            _settle_checks_skip_episode_reset(am)
 
             release.set()
             keeper = _BacklogSubmitter(manager)
@@ -1080,6 +1091,7 @@ class TestGilAwareScalingIntegration:
                 manager.submit_task(_tiny, i)
             wm.scale_up_workers_if_needed()  # 清零上一轮（记下收缩请求）后随即开新的探测
             assert am.probe_active, "新一轮微任务积压应开探测"
+            _settle_checks_skip_episode_reset(am)
 
             for release in releases[1:]:
                 release.set()
@@ -1090,8 +1102,11 @@ class TestGilAwareScalingIntegration:
                 len(wm.worker_threads) == 2
             ), f"探测进行中，第二个 worker 被上一轮的收缩请求收走；当前 {len(wm.worker_threads)}"
 
+            # 结算到探测了结为止，而不是到采样停止为止：采样窗口到期后
+            # worker 侧自行停采（probe_active 翻回 False），探测本身仍未
+            # 结算，已采到的样本要等下一次检查来评估
             deadline = time.monotonic() + 2
-            while am.probe_active and time.monotonic() < deadline:
+            while am._state == "probing" and time.monotonic() < deadline:
                 wm.scale_up_workers_if_needed()
                 time.sleep(am.PROBE_RECHECK_INTERVAL / 4)
 
