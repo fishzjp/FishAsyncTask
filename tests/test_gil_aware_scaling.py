@@ -948,6 +948,9 @@ class TestGilAwareScalingIntegration:
 
         走真实的任务执行器：任务耗时的量级由框架开销决定，等待比与离散度
         两个信号哪个起作用取决于平台，判定结果不应取决于此。
+
+        结算检查按"探测还没结算"循环复查，不假设一次检查就够了：worker
+        攒够样本要时间，检查来得太早时探测保持进行。
         """
         manager = TaskManager(instance_key="gil_aware_micro_burst")
         release = threading.Event()
@@ -971,7 +974,14 @@ class TestGilAwareScalingIntegration:
             release.set()
             keeper = _BacklogSubmitter(manager)
             time.sleep(0.01)  # 提交线程让积压保持很深，两个 worker 并发消费
-            wm.scale_up_workers_if_needed()  # 结算探测
+            # 复查到探测结算为止：开闸后两个 worker 要攒够样本才下得了结论，
+            # 一次检查可能来得太早——证据没攒够时探测保持进行，按生产节拍
+            # 再查即可（与 test_io_burst_still_scales_up 同一写法）
+            deadline = time.monotonic() + 2
+            while am._state == "probing" and time.monotonic() < deadline:
+                wm.scale_up_workers_if_needed()  # 结算探测
+                if am._state == "probing":
+                    time.sleep(am.PROBE_RECHECK_INTERVAL / 4)
             keeper.stop()
 
             assert am.probe_active is False
