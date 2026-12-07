@@ -9,6 +9,7 @@ import time
 import pytest
 
 from fish_async_task import TaskManager
+from fish_async_task.cleanup import CleanupThreadManager
 from fish_async_task.task_manager import TaskManager as TaskManagerClass
 from fish_async_task.task_manager import TaskQueueFullError
 
@@ -584,6 +585,25 @@ def test_cleanup_thread_shutdown():
 
     # 恢复原始配置
     task_manager.cleanup_interval = original_cleanup_interval
+
+
+def test_shutdown_wakes_cleanup_thread_waiting_for_next_cycle(monkeypatch):
+    """shutdown 唤醒等待下一次清理的清理线程，而不是等它睡完当前这一段
+
+    清理线程在两次清理之间分段等待，运行标志被清除后要等它从当前一段里醒来
+    才会退出，空闲实例 shutdown 的耗时几乎全是这一段等待。这里把一段等待放大
+    到远超 shutdown 的 join 超时：没有被唤醒的线程在 shutdown 返回时仍然活着。
+    """
+    monkeypatch.setenv("TASK_CLEANUP_INTERVAL", "600")
+    monkeypatch.setattr(CleanupThreadManager, "MIN_CHECK_INTERVAL", 60.0)
+    task_manager = TaskManagerClass.__new__(TaskManagerClass)
+    task_manager._init_task_manager()
+    cleanup_thread = task_manager.cleanup_manager.cleanup_thread
+    assert cleanup_thread is not None and cleanup_thread.is_alive()
+
+    task_manager.shutdown()
+
+    assert not cleanup_thread.is_alive(), "shutdown 返回时清理线程仍在等待下一段"
 
 
 def test_thread_exit_race_condition():

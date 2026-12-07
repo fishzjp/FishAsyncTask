@@ -138,6 +138,37 @@ class TestCleanupThreadManager:
         # 应该返回 False（停止运行）
         assert result is False
 
+    def test_stop_wakes_thread_waiting_for_next_cycle(self):
+        """停止信号唤醒等待下一次清理的线程，不必等运行事件被清除"""
+        logger = logging.getLogger(__name__)
+        running_event = threading.Event()
+        running_event.set()
+        cleanup_func = Mock()
+        manager = CleanupThreadManager(
+            logger=logger,
+            running_event=running_event,
+            cleanup_interval=100,
+            cleanup_func=cleanup_func,
+        )
+
+        entered = threading.Event()
+        original_wait = CleanupThreadManager._wait_with_interrupt_check
+
+        def signal_then_wait(self, check_interval):
+            entered.set()  # 线程马上要进入等待
+            return original_wait(self, check_interval)
+
+        with patch.object(CleanupThreadManager, "_wait_with_interrupt_check", signal_then_wait):
+            manager.start()
+            assert entered.wait(timeout=5), "清理线程没有进入等待"
+
+            manager.stop()
+            manager.cleanup_thread.join(timeout=5)
+
+        assert not manager.cleanup_thread.is_alive()
+        cleanup_func.assert_not_called()
+        assert running_event.is_set()  # 线程退出不是因为运行事件被清除
+
     def test_cleanup_loop_handles_io_error(self):
         """测试清理循环处理 I/O 错误"""
         logger = logging.getLogger(__name__)

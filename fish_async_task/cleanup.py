@@ -6,7 +6,6 @@
 
 import logging
 import threading
-import time
 from typing import Callable, Optional
 
 
@@ -39,6 +38,9 @@ class CleanupThreadManager:
         self.cleanup_interval = cleanup_interval
         self._cleanup_func = cleanup_func
         self.cleanup_thread: Optional[threading.Thread] = None
+        # 运行事件只等得到"置位"，等不到"被清除"；shutdown 另用这个停止事件
+        # 唤醒等待中的清理线程
+        self._stop_event = threading.Event()
 
     def start(self) -> None:
         """启动清理线程"""
@@ -52,9 +54,11 @@ class CleanupThreadManager:
 
     def _wait_with_interrupt_check(self, check_interval: float) -> bool:
         """
-        等待清理间隔，期间定期检查运行事件状态
+        等待清理间隔，期间分段检查运行事件状态，并随时可被停止事件唤醒
 
-        这样可以及时响应shutdown信号，而不需要等待整个清理间隔。
+        这样可以及时响应shutdown信号，而不需要等待整个清理间隔：shutdown
+        先调用 stop() 唤醒正在等待的线程；只清除运行事件时，线程最迟在当前
+        这一段等待结束时退出。
 
         Args:
             check_interval: 检查间隔（秒）
@@ -64,12 +68,13 @@ class CleanupThreadManager:
         """
         waited = 0.0
         while waited < self.cleanup_interval and self._running_event.is_set():
-            sleep_chunk = min(check_interval, self.cleanup_interval - waited)
-            time.sleep(sleep_chunk)
-            waited += sleep_chunk
+            wait_chunk = min(check_interval, self.cleanup_interval - waited)
+            if self._stop_event.wait(timeout=wait_chunk):
+                break
+            waited += wait_chunk
 
-        # 如果事件被清除（shutdown），返回False表示应该退出
-        return self._running_event.is_set()
+        # 运行事件被清除（shutdown）或收到停止信号：返回False表示应该退出
+        return self._running_event.is_set() and not self._stop_event.is_set()
 
     def _cleanup_loop(self) -> None:
         """
@@ -134,6 +139,15 @@ class CleanupThreadManager:
                     consecutive_errors = 0  # 重置计数，避免日志刷屏
 
         self.logger.debug(f"清理线程退出: {thread_name}")
+
+    def stop(self) -> None:
+        """
+        请求清理线程退出：唤醒正在等待下一次清理的线程
+
+        只发信号、不等待，线程结束由 join 负责。停止是单向的：之后再次
+        start 的线程会在第一次等待时直接退出。
+        """
+        self._stop_event.set()
 
     def join(self, timeout: float) -> None:
         """

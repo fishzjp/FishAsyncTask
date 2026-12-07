@@ -872,7 +872,7 @@ class TaskManager:
         2. 取消所有活动的 Timer
         3. 发送退出信号给所有工作线程
         4. 等待所有工作线程退出
-        5. 等待清理线程退出
+        5. 唤醒清理线程并等待其退出
         6. 清理所有资源（线程列表、任务队列等）
         7. 关闭状态写入面，再清空状态表（in-flight 任务迟到的状态写入
            一律丢弃；清空是最后一步，状态表此后保持稳定）
@@ -901,7 +901,9 @@ class TaskManager:
         # 等待所有工作线程退出
         self.worker_manager.wait_for_threads_exit(self.DEFAULT_THREAD_JOIN_TIMEOUT)
 
-        # 等待清理线程退出
+        # 唤醒清理线程并等待其退出：它正在两次清理之间分段等待，不唤醒的话
+        # shutdown 要陪它等完当前这一段
+        self.cleanup_manager.stop()
         self.cleanup_manager.join(self.DEFAULT_THREAD_JOIN_TIMEOUT)
 
         # 清理资源（在所有线程退出后再清理）

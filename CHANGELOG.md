@@ -153,6 +153,9 @@
   现在立即返回检查结果，节流逻辑交由调用方控制
 - 新增 `CancellationManager.get_task(task_id)` 访问器，
   可按任务 ID 取回已注册的 `CancellableTask` 对象
+- 修复空闲实例 `shutdown()` 固定要多等约 1 秒的问题：清理线程在两次清理之间
+  分段睡眠，只能等它睡完当前一段才看得到关闭信号；现在关闭时会先唤醒它，
+  空闲实例的 `shutdown()` 降到毫秒以内
 
 ### 文档
 - 更正 `cancel_task` 的边界说明：此前写成"任务恰好被出队且 running 尚未
