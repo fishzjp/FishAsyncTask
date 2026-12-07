@@ -524,6 +524,10 @@ class TaskManager:
             - 不影响尚未出队的已取消任务：它们在出队时照常被丢弃，
               不会因为状态记录被清除而执行
         """
+        # 先排空状态缓冲再清除：任务刚结束时它的 running / completed 更新
+        # 可能还在批量缓冲里。不排空的话，清除之后这些更新才落库，把刚清掉
+        # 的记录写回来
+        self._flush_status_pipeline()
         self.status_manager.clear_task_status(task_id)
 
     def _resolve_registered_future(self, task_id: str, status: TaskStatusDict) -> None:
