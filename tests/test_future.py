@@ -1,7 +1,7 @@
 """
-G1 Future 句柄与事件驱动完成通知功能测试
+Future 句柄与事件驱动完成通知功能测试
 
-验收基线：rsi/EXPERIMENTS/R2c-completion-notification.md（预注册，不得放宽）
+覆盖的行为：
 1. get_future 返回 Future；完成后 result() 正确；add_done_callback 触发一次
 2. 事件驱动证明：完成→唤醒差值 < 0.02s（轮询时代可达 poll_interval=0.05s）
 3. 失败任务：原始异常保真；str error 回退 RuntimeError
@@ -78,9 +78,7 @@ def _wait_pool_saturated(manager, task_ids, expected_running=4, timeout=10.0):
         if running >= expected_running:
             return
         time.sleep(0.02)
-    pytest.fail(
-        f"{timeout}s 内未达到池饱和（需 {expected_running} 个 running）"
-    )
+    pytest.fail(f"{timeout}s 内未达到池饱和（需 {expected_running} 个 running）")
 
 
 class TestFutureHandle:
@@ -125,9 +123,9 @@ class TestFutureHandle:
             future = manager.get_future(task_id)
             assert future.result(timeout=10) == "ok"
             wake = time.monotonic()
-            assert wake - timestamps["done"] < 0.02, (
-                f"完成→唤醒差值 {wake - timestamps['done']:.4f}s，疑似轮询"
-            )
+            assert (
+                wake - timestamps["done"] < 0.02
+            ), f"完成→唤醒差值 {wake - timestamps['done']:.4f}s，疑似轮询"
         finally:
             manager.shutdown()
 
@@ -149,6 +147,7 @@ class TestFutureFailure:
     def test_original_exception_preserved(self):
         manager = TaskManager()
         try:
+
             def failing_task():
                 raise ValueError("boom")
 
@@ -169,6 +168,7 @@ class TestFutureFailure:
         """任务自身抛出的 TimeoutError 不与等待超时混淆"""
         manager = TaskManager()
         try:
+
             def timeout_task():
                 raise TimeoutError("inner-timeout")
 
@@ -231,9 +231,7 @@ class TestFutureCancellation:
                 barrier.wait(timeout=10)
                 counter[key] = counter.get(key, 0) + 1
 
-            task_ids = [
-                manager.submit_task(blocking_task, f"task-{i}") for i in range(8)
-            ]
+            task_ids = [manager.submit_task(blocking_task, f"task-{i}") for i in range(8)]
             _wait_pool_saturated(manager, task_ids)
             victim = self._find_pending_victim(manager, task_ids)
 
@@ -265,9 +263,7 @@ class TestFutureCancellation:
                 barrier.wait(timeout=10)
                 counter[key] = counter.get(key, 0) + 1
 
-            task_ids = [
-                manager.submit_task(blocking_task, f"task-{i}") for i in range(8)
-            ]
+            task_ids = [manager.submit_task(blocking_task, f"task-{i}") for i in range(8)]
             _wait_pool_saturated(manager, task_ids)
             victim = self._find_pending_victim(manager, task_ids)
 
@@ -291,6 +287,7 @@ class TestFutureCancellation:
         """验收 5：running 任务句柄 cancel → False + 正常完成"""
         manager = TaskManager()
         try:
+
             def slow_task():
                 time.sleep(0.3)
                 return "done"
@@ -325,6 +322,7 @@ class TestTerminalTaskFuture:
     def test_failed_task_future(self):
         manager = TaskManager()
         try:
+
             def failing_task():
                 raise KeyError("missing")
 
@@ -446,6 +444,7 @@ class TestGetTaskResultParity:
         """
         manager = TaskManager()
         try:
+
             def brief_task():
                 time.sleep(0.2)
                 return "ok"

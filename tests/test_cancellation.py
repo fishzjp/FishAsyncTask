@@ -1,7 +1,7 @@
 """
 G2 任务取消（cancel_task）功能测试
 
-验收基线：rsi/EXPERIMENTS/R2b-cancellation.md（预注册，不得放宽）
+覆盖的行为：
 1. cancel 待命任务 → True + cancelled 终态 + 未执行 + CancelledError
 2. cancel running 任务 → False + 正常完成
 3. cancel 已终态任务 → False
@@ -90,9 +90,7 @@ class TestCancelPendingTask:
                 counter[key] = counter.get(key, 0) + 1
 
             # 提交 8 个阻塞任务塞满 runner，保证队列中出现待命任务
-            task_ids = [
-                manager.submit_task(blocking_task, f"task-{i}") for i in range(8)
-            ]
+            task_ids = [manager.submit_task(blocking_task, f"task-{i}") for i in range(8)]
 
             # 先证池饱和（4 runner 全阻塞），再找待命任务——否则发现与
             # cancel 之间可能被扩容派发（间歇翻红根因）
@@ -166,6 +164,7 @@ class TestCancelRunningTask:
     def test_cancel_running_returns_false_and_task_completes(self):
         manager = TaskManager()
         try:
+
             def slow_task():
                 time.sleep(0.3)
                 return "done"
@@ -222,9 +221,7 @@ class TestCancelDequeueRace:
                 with executed_lock:
                     executed.append(key)
 
-            task_ids = [
-                manager.submit_task(blocking_task, f"task-{i}") for i in range(10)
-            ]
+            task_ids = [manager.submit_task(blocking_task, f"task-{i}") for i in range(10)]
 
             # 先证池饱和（4 runner 全阻塞），再找待命任务——否则发现与
             # cancel 之间可能被扩容派发（间歇翻红根因）

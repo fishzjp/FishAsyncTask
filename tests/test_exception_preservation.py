@@ -1,7 +1,7 @@
 """
-G4 失败任务保留原始异常测试
+失败任务保留原始异常测试
 
-验收基线：rsi/EXPERIMENTS/R2a-exception-preservation.md（预注册，不得放宽）
+覆盖的行为：
 1. 原始异常类型与消息保真重抛
 2. 自定义异常类（含自定义属性）类型保真
 3. 注册表清空后 RuntimeError 回退；clear_task_status 后任务不存在 ValueError

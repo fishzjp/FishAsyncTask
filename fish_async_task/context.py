@@ -1,18 +1,25 @@
 """
-任务内上下文标识
+任务函数里取“自己是哪个任务”的地方
 
-协作式检查点配方的一半：任务函数经 ``current_task_id.get()`` 取自身任务
-ID，再配合 ``TaskManager.get_cancel_event`` 查协作取消事件，实现超时
-场景下的尽早退出（Python 线程不可强杀，超时=停止等待+协作信号）。
+任务函数用 ``current_task_id.get()`` 拿到自己的任务 ID，再配合
+``TaskManager.get_cancel_event`` 拿到“该停了”的信号，到了时间就能自己
+退出。Python 的线程没法从外面强行停掉，所以超时只能这样做：等的一方
+先走，任务自己看到信号后退出。
 
-仅在 task_timeout 配置路径的任务执行线程内被 set；默认路径不 set、
-``get()`` 恒返回 None，快路径零成本。线程启动时天然持有空 context，
-set 不跨任务泄漏。
+只有设置了 ``TASK_TIMEOUT``，它才会在执行任务的线程里被赋值；没设置时
+``get()`` 一直是 None。
 """
 
 from contextvars import ContextVar
 from typing import Optional
 
 current_task_id: ContextVar[Optional[str]] = ContextVar("current_task_id", default=None)
+"""
+任务函数里用它拿到自己的任务 ID，配合 ``TaskManager.get_cancel_event`` 在超时后退出
+
+只有设置了 ``TASK_TIMEOUT``、并且在任务函数里调用，``current_task_id.get()``
+才有值，它等于 ``submit_task`` 返回的那个 ID。没设置超时，或者在任务外面
+（包括任务结束之后）调用，得到的是 None。
+"""
 
 __all__ = ["current_task_id"]

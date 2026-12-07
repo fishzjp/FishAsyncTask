@@ -1,6 +1,6 @@
-"""R2e 协作式检查点测试（预注册验收 1-4）
+"""协作式检查点测试
 
-验收口径冻结于 rsi/EXPERIMENTS/R2e-cooperative-timeout.md，不得放宽：
+覆盖的行为：
 1. task_timeout 配置 + 长任务循环查事件：观察到 is_set() 协作信号
    （任务侧时间戳证据），最终状态 failed/TimeoutError
 2. get_cancel_event：超时模式同任务多次调用同一对象；未配置返回 None

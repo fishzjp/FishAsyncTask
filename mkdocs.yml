@@ -1,0 +1,75 @@
+site_name: FishAsyncTask
+site_description: 让函数在后台运行的 Python 库：交过去马上拿到任务 ID，之后凭它查进度、取结果、排先后、取消
+site_url: https://fishzjp.github.io/FishAsyncTask/
+repo_url: https://github.com/fishzjp/FishAsyncTask
+repo_name: fishzjp/FishAsyncTask
+edit_uri: edit/main/docs/public/
+
+# 站点内容只从 docs/public/ 取
+docs_dir: docs/public
+
+theme:
+  name: material
+  language: zh
+  font: false  # 用系统字体，不从外部 CDN 加载
+  logo: assets/logo.png
+  favicon: assets/logo.png
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.tracking
+    - navigation.top
+    - navigation.sections
+    - toc.follow
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - toc:
+      # 保留中文标题的锚点（默认的 slugify 会把非 ASCII 字符全部去掉）
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+      permalink: true
+      toc_depth: 3
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+nav:
+  - 首页: index.md
+  - 安装: installation.md
+  - 用户指南:
+      - 提交任务: guide/submit.md
+      - 取结果与等待: guide/results.md
+      - 优先级: guide/priority.md
+      - 取消与超时: guide/cancel.md
+      - 任务池的创建与关闭: guide/lifecycle.md
+      - 状态信息与配置: guide/config.md
+  - 示例:
+      - 一次处理一批数据: examples/batch.md
+      - 网站后台任务: examples/web-background.md
+  - 参考:
+      - API 参考: api/index.md
+      - TaskManager: api/task-manager.md
+      - TaskFuture: api/task-future.md
+      - 还没用起来的几个类: reference/components.md
+  - 性能: performance.md
+  - 常见问题: faq.md
+  - 更新日志: changelog.md
