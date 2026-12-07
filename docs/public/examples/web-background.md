@@ -27,7 +27,7 @@ def handle_signup(user_id):
     try:
         background.submit_task(send_welcome_email, user_id, priority=1)
     except TaskQueueFullError:
-        logging.getLogger(__name__).warning("后台队列已满，欢迎邮件改为稍后补发")
+        logging.getLogger(__name__).warning("后台队列已满，本次不发送欢迎邮件")
     return {"status": "accepted"}
 
 
@@ -37,6 +37,8 @@ print(sent)  # []：邮件还没发，任务在后台排队
 time.sleep(0.3)
 print(sent)  # [42]
 ```
+
+这个例子里，注册成功不代表邮件一定会发送：排队位置满了就跳过邮件，不会自动补发。邮件必须送到时，要把发送请求保存在程序退出后也不会丢的地方，并另行安排重试。
 
 ## 几个要注意的地方
 

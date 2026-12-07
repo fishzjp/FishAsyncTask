@@ -39,7 +39,7 @@ print(manager.get_task_status(other))  # None
 | `TASK_STATUS_TTL` | 任务结束后，状态信息保留多少秒 | `3600` | 1 – 86400 |
 | `MAX_TASK_STATUS_COUNT` | 状态信息最多保留多少条 | `10000` | 1 – 1000000 |
 | `TASK_CLEANUP_INTERVAL` | 每隔多少秒清理一次 | `300` | 1 – 3600 |
-| `TASK_TIMEOUT` | 每个任务最多运行多少秒 | 不超时 | 不超过 86400 |
+| `TASK_TIMEOUT` | 任务跑了多少秒后算超时；不会强行停止任务 | 不超时 | 不超过 86400 |
 
 格式不对或小于最小值时用默认值，超过上限时按上限算，这两种情况都会记一条警告日志。`TASK_TIMEOUT` 填了无法解析的值或不大于 0 的数时，当作不超时。
 

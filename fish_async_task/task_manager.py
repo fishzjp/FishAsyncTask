@@ -79,7 +79,7 @@ class TaskManager:
     """
     DEFAULT_TASK_TIMEOUT = None
     """
-    每个任务最多运行多少秒，None 表示不限制（环境变量 TASK_TIMEOUT 优先）
+    任务跑了多少秒后算超时，不会强行停止任务。None 表示不设超时（环境变量 TASK_TIMEOUT 优先）
     """
     DEFAULT_TASK_PRIORITY = 5
     """
@@ -790,9 +790,8 @@ class TaskManager:
             ValueError: 任务不存在（没提交过，或者状态信息已经被清掉）
             TimeoutError: 等了 ``timeout`` 这么久任务还没跑完。任务本身不受影响，
                 继续在跑
-            CancelledError: 任务已经被 ``cancel_task`` 取消
-                （concurrent.futures.CancelledError，是 BaseException 的子类，
-                ``except Exception`` 接不住）
+            CancelledError: 任务已经被 ``cancel_task`` 取消。可以单独捕获
+                ``concurrent.futures.CancelledError``，把取消和其他错误分开处理
             BaseException: 任务失败时，再抛任务函数抛出的原始异常
             RuntimeError: 任务失败了，但拿不到原始的异常对象：它已经被清掉，
                 或者任务是因为 KeyboardInterrupt 而中断的

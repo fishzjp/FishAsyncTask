@@ -127,7 +127,7 @@ class TestCancelPendingTask:
             # 取消任务未被执行：无副作用
             assert counter.get(victim, 0) == 0
 
-            # get_task_result 抛 CancelledError（BaseException 子类）
+            # get_task_result 抛 concurrent.futures.CancelledError
             with pytest.raises(CancelledError):
                 manager.get_task_result(victim, timeout=5)
         finally:

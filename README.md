@@ -7,7 +7,7 @@
 [![Python](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-FishAsyncTask 是一个让函数在后台运行的 Python 库。你把一个函数交给它，它马上还给你一个任务 ID，函数在后台慢慢跑；之后想看结果，拿这个 ID 随时去查，在程序的任何地方都行。
+FishAsyncTask 让你的 Python 程序把耗时的事交给后台处理。比如，网站收到注册请求后可以先回复用户，把发欢迎邮件的事留给后台。提交任务时会拿到一个任务 ID，之后可以用它查任务有没有完成，或取回结果。
 
 ```python
 from fish_async_task import TaskManager

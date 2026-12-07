@@ -47,7 +47,7 @@ print(manager is orders)  # False
 | `DEFAULT_MAX_TASK_STATUS_COUNT` | `10000` | 状态信息最多保留多少条，超出了就清理最旧的（环境变量 `MAX_TASK_STATUS_COUNT` 优先） |
 | `DEFAULT_CLEANUP_INTERVAL` | `300` | 每隔多少秒清理一次过期和超出的状态信息（环境变量 `TASK_CLEANUP_INTERVAL` 优先） |
 | `DEFAULT_THREAD_JOIN_TIMEOUT` | `2` | shutdown() 最多等后台线程、清理线程退出多少秒，两类各算一次 |
-| `DEFAULT_TASK_TIMEOUT` | `None` | 每个任务最多运行多少秒，None 表示不限制（环境变量 `TASK_TIMEOUT` 优先） |
+| `DEFAULT_TASK_TIMEOUT` | `None` | 任务跑了多少秒后算超时，不会强行停止任务。None 表示不设超时（环境变量 `TASK_TIMEOUT` 优先） |
 | `DEFAULT_TASK_PRIORITY` | `5` | `submit_task` 不传 `priority` 时用的优先级，数字越小越先执行 |
 | `DEFAULT_MIN_MAX_WORKERS` | `4` | 后台线程数上限的最小值 |
 | `CPU_MULTIPLIER` | `4` | 后台线程数上限 = max(`DEFAULT_MIN_MAX_WORKERS`, CPU 核数 × `CPU_MULTIPLIER`) |
@@ -286,7 +286,7 @@ get_task_result(task_id: str, timeout: Optional[float] = None, poll_interval: fl
 
 - `ValueError`：任务不存在（没提交过，或者状态信息已经被清掉）
 - `TimeoutError`：等了 `timeout` 这么久任务还没跑完。任务本身不受影响，继续在跑
-- `CancelledError`：任务已经被 `cancel_task` 取消（concurrent.futures.CancelledError，是 `BaseException` 的子类，`except Exception` 接不住）
+- `CancelledError`：任务已经被 `cancel_task` 取消。可以单独捕获 `concurrent.futures.CancelledError`，把取消和其他错误分开处理
 - `BaseException`：任务失败时，再抛任务函数抛出的原始异常
 - `RuntimeError`：任务失败了，但拿不到原始的异常对象：它已经被清掉，或者任务是因为 `KeyboardInterrupt` 而中断的
 

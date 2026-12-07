@@ -34,7 +34,7 @@ except CancelledError:
 print(manager.get_task_status(queued)["status"])  # cancelled
 ```
 
-`CancelledError` 是 `BaseException` 的子类，`except Exception` 接不住它，要单独写。
+这里用的是 `concurrent.futures.CancelledError`。`except Exception` 也能接住它；单独捕获它，可以把取消和其他错误分开处理。
 
 ### 已经在跑的任务取消不了
 
