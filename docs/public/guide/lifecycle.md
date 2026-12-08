@@ -46,7 +46,7 @@ report.shutdown()
 
 ## shutdown 做了什么
 
-- 不再接收新任务：之后的 `submit_task` 抛 `RuntimeError`
+- 不再接收新任务：还没排进队列的提交会抛 `RuntimeError`，包括正在等排队位置的提交
 - 所有任务的状态信息被清空：`get_task_status` 返回 `None`，`get_task_result` 抛 `ValueError`
 - 还在排队的任务不会被执行
 - 正在运行的任务最多再等 2 秒左右；还没跑完的不再等，让它在后台自己跑完，之后给出的结果会被丢掉

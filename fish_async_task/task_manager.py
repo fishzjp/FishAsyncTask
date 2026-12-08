@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 
 from .cleanup import CleanupThreadManager
 from .config import ConfigLoader
+from .performance.priority_queue import _QueueClosed
 from .task_channel import _SHUTDOWN_PRIORITY, TaskChannel
 from .task_status import TaskFuture, TaskStatusManager
 from .types import TaskStatusDict, TaskTuple
@@ -431,7 +432,7 @@ class TaskManager:
             TaskQueueFullError: 排队的位置满了：``block=False`` 时立刻抛出；
                 ``block=True`` 时等到 ``timeout`` 还没等到位置也抛出
             ValueError: ``priority`` 不是整数（bool 也不行），或者超出有效范围
-            RuntimeError: 任务池已经 ``shutdown``（和 ThreadPoolExecutor 一样）
+            RuntimeError: 任务还没排进队列，任务池就开始关闭；等待排队位置的提交也会被拒绝
 
         Note:
             - 几个任务可能同时执行，共用的数据要自己加锁
@@ -440,8 +441,8 @@ class TaskManager:
               ``functools.partial`` 包一层，或者给参数换个名字
             - 任务的状态从 pending（排队中）开始，开始执行时变成 running，结束时
               是 completed、failed 或 cancelled
-            - 已知情况：和 ``shutdown()`` 同时发生的提交，极小概率被收下却没有线程
-              执行，也查不到状态；先提交、后关闭的正常顺序不受影响
+            - 若任务先排进队列，提交仍可能在关闭后才返回 ID。这不保证任务会执行，
+              也不保证关闭后还能查询它
 
         Example:
             ```python
@@ -455,10 +456,7 @@ class TaskManager:
             print(manager.get_task_result(task_id, timeout=5))  # 1024
             ```
         """
-        # shutdown 后拒收（TPE 对齐）：docstring 承诺"停止接受新任务"，
-        # 此前实现却静默入队，无 worker 认领、状态永驻 pending。复用
-        # _running_event 零新状态（clear 于 shutdown 入口，与 worker 退出
-        # 条件同源）。
+        # 快速拒绝已经关闭的任务池；真正入队时还会在队列锁内检查。
         if not self._running_event.is_set():
             raise RuntimeError("cannot submit tasks after shutdown")
 
@@ -487,6 +485,9 @@ class TaskManager:
                 block=block,
                 timeout=timeout,
             )
+        except _QueueClosed:
+            self.status_manager.discard_task_status(task_id)
+            raise RuntimeError("cannot submit tasks after shutdown") from None
         except queue.Full:
             # 入队失败必须回滚状态（含批量缓冲区中的 pending），
             # 否则延迟刷新会留下一条永远不达终态的幽灵记录
@@ -912,12 +913,11 @@ class TaskManager:
         调用它。
 
         Note:
-            - 已知情况：和 ``shutdown()`` 同时发生的提交，极小概率被收下却没有
-              线程执行
+            - 关闭先于入队时拒绝提交；已经排进队列的任务仍按上述规则处理
             - 用同一个 ``instance_key`` 拿到的都是这个任务池，关闭它会影响到所有
               用到它的地方
         """
-        if not self._running_event.is_set():
+        if not self.task_queue.close_admission():
             self.logger.info("任务管理器已经关闭，跳过重复关闭")
             return
 

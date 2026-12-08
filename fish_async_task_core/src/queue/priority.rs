@@ -17,6 +17,7 @@ struct QueueState {
     task_ids: HashSet<String>,
     /// 已删除的任务 ID（lazy deletion）
     cancelled: HashSet<String>,
+    admission_closed: bool,
 }
 
 /// 队列同步原语：状态锁 + 双条件变量
@@ -34,8 +35,8 @@ struct QueueSync {
 /// - `put`：队列满时可阻塞等待空间（Condvar，支持超时）
 /// - `get`：队列空时可阻塞等待任务（Condvar，支持超时）
 ///
-/// 空/满不抛异常，而是通过返回值表达（put → bool，get → Option），
-/// 由 Python 适配器统一映射为标准库 queue.Full / queue.Empty。
+/// `put` 返回 true（成功）、false（队列满）或 None（停止接收）；
+/// `get` 返回任务 ID 或 None（队列空）。
 /// 使用 lazy deletion 避免 remove 时重建整个堆。
 #[pyclass]
 pub struct PyPriorityTaskQueue {
@@ -55,6 +56,7 @@ impl PyPriorityTaskQueue {
             queue: std::collections::BinaryHeap::new(),
             task_ids: HashSet::new(),
             cancelled: HashSet::new(),
+            admission_closed: false,
         };
 
         Ok(Self {
@@ -67,18 +69,20 @@ impl PyPriorityTaskQueue {
         })
     }
 
-    /// 向队列添加任务
-    ///
-    /// Args:
-    ///     priority: 任务优先级
-    ///     task_id: 任务ID
-    ///     submit_time: 提交时间
-    ///     block: 队列满时是否阻塞等待空间
-    ///     timeout: 阻塞等待的超时时间（秒），None 表示无限等待
-    ///
-    /// Returns:
-    ///     true 表示入队成功；false 表示队列满（非阻塞或等待超时）
-    #[pyo3(signature = (priority, task_id, submit_time, block=true, timeout=None))]
+    /// 停止接收普通任务并唤醒等待空间的提交者；只有第一次关闭返回 true。
+    fn close_admission(&self) -> bool {
+        let mut state = self.sync.state.lock();
+        if state.admission_closed {
+            return false;
+        }
+        state.admission_closed = true;
+        self.sync.not_full.notify_all();
+        true
+    }
+
+    /// 向队列添加任务。只有关闭信号使用 control，不跳过容量限制。
+    /// 返回 true（成功）、false（队列满或超时）或 None（停止接收）。
+    #[pyo3(signature = (priority, task_id, submit_time, block=true, timeout=None, *, control=false))]
     fn put(
         &self,
         py: Python,
@@ -87,42 +91,14 @@ impl PyPriorityTaskQueue {
         submit_time: f64,
         block: bool,
         timeout: Option<f64>,
-    ) -> PyResult<bool> {
-        py.detach(|| {
-            let mut state = self.sync.state.lock();
-
-            if self.maxsize > 0 {
-                let deadline =
-                    timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
-                while state.task_ids.len() >= self.maxsize {
-                    if !block {
-                        return Ok(false);
-                    }
-                    match deadline {
-                        Some(dl) => {
-                            let now = std::time::Instant::now();
-                            if now >= dl {
-                                return Ok(false);
-                            }
-                            self.sync.not_full.wait_for(&mut state, dl - now);
-                        }
-                        None => {
-                            self.sync.not_full.wait(&mut state);
-                        }
-                    }
-                }
-            }
-
-            let task = PrioritizedTask {
-                priority,
-                task_id: task_id.clone(),
-                submit_time,
-            };
-            state.queue.push(task);
-            state.task_ids.insert(task_id);
-            self.sync.not_empty.notify_one();
-            Ok(true)
-        })
+        control: bool,
+    ) -> Option<bool> {
+        let task = PrioritizedTask {
+            priority,
+            task_id,
+            submit_time,
+        };
+        py.detach(|| self.put_task(task, block, timeout, control, || {}))
     }
 
     /// 从队列获取任务ID
@@ -234,6 +210,9 @@ impl PyPriorityTaskQueue {
     fn put_batch(&self, py: Python, items: Vec<(i32, String, f64)>) -> PyResult<usize> {
         py.detach(|| {
             let mut state = self.sync.state.lock();
+            if state.admission_closed {
+                return Ok(0);
+            }
             let mut count = 0;
 
             for (priority, task_id, submit_time) in items {
@@ -290,6 +269,52 @@ impl PyPriorityTaskQueue {
     }
 }
 
+impl PyPriorityTaskQueue {
+    fn put_task(
+        &self,
+        task: PrioritizedTask,
+        block: bool,
+        timeout: Option<f64>,
+        control: bool,
+        mut before_wait: impl FnMut(),
+    ) -> Option<bool> {
+        let mut state = self.sync.state.lock();
+        if state.admission_closed && !control {
+            return None;
+        }
+        if self.maxsize > 0 && state.task_ids.len() >= self.maxsize {
+            if !block {
+                return Some(false);
+            }
+            let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t));
+            while state.task_ids.len() >= self.maxsize {
+                match deadline {
+                    Some(dl) => {
+                        let now = std::time::Instant::now();
+                        if now >= dl {
+                            return Some(false);
+                        }
+                        before_wait();
+                        self.sync.not_full.wait_for(&mut state, dl - now);
+                    }
+                    None => {
+                        before_wait();
+                        self.sync.not_full.wait(&mut state);
+                    }
+                }
+                if state.admission_closed && !control {
+                    return None;
+                }
+            }
+        }
+
+        state.task_ids.insert(task.task_id.clone());
+        state.queue.push(task);
+        self.sync.not_empty.notify_one();
+        Some(true)
+    }
+}
+
 /// 从队列中弹出一个有效的（未被 lazy deletion 标记的）任务
 fn pop_valid_task(state: &mut QueueState) -> Option<String> {
     while let Some(task) = state.queue.pop() {
@@ -301,4 +326,55 @@ fn pop_valid_task(state: &mut QueueState) -> Option<String> {
         return Some(task.task_id);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+
+    fn task(id: &str) -> PrioritizedTask {
+        PrioritizedTask {
+            priority: 1,
+            task_id: id.to_owned(),
+            submit_time: 0.0,
+        }
+    }
+
+    #[test]
+    fn closes_while_finite_and_infinite_puts_wait_for_capacity() {
+        let queue = Arc::new(PyPriorityTaskQueue::new(1).unwrap());
+        assert_eq!(
+            queue.put_task(task("queued"), false, None, false, || {}),
+            Some(true)
+        );
+        let mut waiters = Vec::new();
+        for timeout in [None, Some(30.0)] {
+            let queue = queue.clone();
+            let (waiting, entered) = mpsc::channel();
+            let (completed, result) = mpsc::channel();
+            let producer = thread::spawn(move || {
+                let mut waiting = Some(waiting);
+                let value = queue.put_task(task("rejected"), true, timeout, false, || {
+                    if let Some(sender) = waiting.take() {
+                        sender.send(()).unwrap();
+                    }
+                });
+                completed.send(value).unwrap();
+            });
+            entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            waiters.push((producer, result));
+        }
+
+        // A producer signals with the queue mutex held. Close cannot acquire it
+        // until the producer has released it inside the condition-variable wait.
+        assert!(queue.close_admission());
+        assert!(!queue.close_admission());
+        for (producer, result) in waiters {
+            assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), None);
+            producer.join().unwrap();
+        }
+        assert_eq!(queue.qsize().unwrap(), 1);
+    }
 }
