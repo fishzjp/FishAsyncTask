@@ -14,28 +14,37 @@ from typing import Any, Callable, Dict, Literal, Optional, Tuple, TypedDict, Uni
 # - kwargs: 任务函数的关键字参数（字典）
 TaskTuple = Tuple[str, Callable[..., Any], Tuple[Any, ...], Dict[str, Any]]
 TaskStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
+"""任务状态：排队中、执行中、已完成、失败、已取消"""
 
 
 class TaskStatusDict(TypedDict, total=False):
+    """``get_task_status`` 返回的任务状态字典
+
+    所有字段都是可选的，不同状态的任务带有的字段不同：
+
+    - pending: ``status``、``submit_time``
+    - running: ``status``、``submit_time``、``start_time``
+    - completed: ``status``、``submit_time``、``start_time``、``end_time``；
+      任务返回值不是 ``None`` 时还有 ``result``
+    - failed: ``status``、``submit_time``、``start_time``、``end_time``、
+      ``error``
+    - cancelled: ``status``、``submit_time``、``end_time``
     """
-    任务状态字典类型定义
 
-    所有字段都是可选的（total=False），因为不同状态的任务包含的字段不同：
-    - pending: status, submit_time
-    - running: status, submit_time, start_time
-    - completed: status, submit_time, start_time, end_time, result
-    - failed: status, submit_time, start_time, end_time, error
-
-    所有可选字段都使用 Optional 注解，明确标识该字段可能为 None。
-    """
-
-    status: Optional[TaskStatus]  # pending, running, completed, failed, cancelled
-    submit_time: Optional[float]  # 任务提交时间（Unix时间戳）
-    start_time: Optional[float]  # 任务开始执行时间（Unix时间戳）
-    end_time: Optional[float]  # 任务结束时间（Unix时间戳）
-    result: Optional[Any]  # 任务执行结果（仅completed状态）
-    error: Optional[str]  # 错误信息（仅failed状态）
-    worker_id: Optional[str]  # 执行任务的工作线程ID（性能优化新增）
+    status: Optional[TaskStatus]
+    """任务状态"""
+    submit_time: Optional[float]
+    """提交时间（Unix 时间戳）"""
+    start_time: Optional[float]
+    """开始执行的时间（Unix 时间戳）"""
+    end_time: Optional[float]
+    """结束时间（Unix 时间戳）：完成、失败或取消的时刻"""
+    result: Optional[Any]
+    """任务的返回值；任务返回 None 时没有这个字段"""
+    error: Optional[str]
+    """错误消息字符串，仅失败时有"""
+    worker_id: Optional[str]
+    """执行任务的工作线程标识；预留字段，当前实现不写入"""
 
 
 # 性能优化相关类型定义

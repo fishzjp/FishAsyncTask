@@ -1,7 +1,7 @@
 """
-G3 批量等待（wait / as_completed）功能测试
+批量等待（wait / as_completed）功能测试
 
-验收基线：rsi/EXPERIMENTS/R2d-batch-wait.md（预注册，不得放宽）
+覆盖的行为：
 1. wait ALL_COMPLETED 全部终态（含 failed/cancelled）
 2. wait FIRST_COMPLETED 任一完成即返回
 3. wait FIRST_EXCEPTION failed 触发早返回
@@ -189,10 +189,7 @@ class TestWait:
         manager = TaskManager()
         try:
             barrier = threading.Event()
-            ids = [
-                manager.submit_task(lambda i=i: barrier.wait(timeout=10), i)
-                for i in range(8)
-            ]
+            ids = [manager.submit_task(lambda i=i: barrier.wait(timeout=10), i) for i in range(8)]
             _wait_pool_saturated(manager, ids)
 
             # 找待命任务并取消（G2 确定性模式）
@@ -307,8 +304,8 @@ class TestAsCompleted:
                 t_yield = time.monotonic()
                 assert tid == task_id
 
-            assert t_yield - t_done["t"] < 0.02, (
-                f"唤醒延迟 {t_yield - t_done['t']:.4f}s 超出事件驱动门槛 0.02s"
-            )
+            assert (
+                t_yield - t_done["t"] < 0.02
+            ), f"唤醒延迟 {t_yield - t_done['t']:.4f}s 超出事件驱动门槛 0.02s"
         finally:
             manager.shutdown()

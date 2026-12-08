@@ -85,3 +85,6 @@ tests/performance/rust_baseline/*.txt
 tests/performance/rust_baseline/*.html
 tests/performance/rust_baseline/workload_*_tasks.py
 !tests/performance/rust_baseline/baseline_summary.md
+
+# MkDocs 本地构建产物
+site/

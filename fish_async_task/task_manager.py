@@ -26,28 +26,75 @@ from .worker import TaskExecutor, WorkerManager
 
 
 class TaskQueueFullError(Exception):
-    """任务队列已满异常"""
+    """
+    排队的位置满了、任务没能提交时，由 ``submit_task`` 抛出
+
+    默认情况下队列满了立刻抛出；``block=True`` 时等到 ``timeout`` 还没等到
+    位置，也抛出它。它不是 ``queue.Full`` 的子类。
+    """
 
     pass
 
 
 class TaskManager:
-    """进程内异步任务管理器（Python 编排 + Rust 核心，线程池 + 动态伸缩）"""
+    """
+    一个后台任务池
 
-    # 默认配置常量
+    把函数放进来，它马上还给你一个任务 ID，函数在后台去跑；之后凭这个 ID
+    查进度、取结果、取消。记录任务状态和安排任务先后这两部分用 Rust 写，
+    装不上时自动换成纯 Python 的实现，用法完全一样。
+
+    后台线程从 1 个起步，忙了自动加，闲了自动减。``TaskManager()`` 按名字认
+    任务池，见构造方法的说明。
+    """
+
+    # 默认配置常量，子类可以覆盖。其中带环境变量的四项以环境变量优先
     DEFAULT_QUEUE_SIZE = 1000
+    """
+    排队上限：最多排多少个任务
+    """
     DEFAULT_MIN_WORKERS = 1
-    DEFAULT_IDLE_TIMEOUT = 60  # 秒
-    DEFAULT_TASK_STATUS_TTL = 3600  # 1小时
+    """
+    常驻的后台线程数，也是自动加减时的下限
+    """
+    DEFAULT_IDLE_TIMEOUT = 60
+    """
+    多开的后台线程，空闲多少秒后退出
+    """
+    DEFAULT_TASK_STATUS_TTL = 3600
+    """
+    任务结束后，它的状态信息保留多少秒（环境变量 TASK_STATUS_TTL 优先）
+    """
     DEFAULT_MAX_TASK_STATUS_COUNT = 10000
-    DEFAULT_CLEANUP_INTERVAL = 300  # 5分钟
-    DEFAULT_THREAD_JOIN_TIMEOUT = 2  # 秒
-    DEFAULT_TASK_TIMEOUT = None  # 默认无超时限制
-    DEFAULT_TASK_PRIORITY = 5  # 默认任务优先级（数字越小优先级越高）
+    """
+    状态信息最多保留多少条，超出了就清理最旧的（环境变量 MAX_TASK_STATUS_COUNT 优先）
+    """
+    DEFAULT_CLEANUP_INTERVAL = 300
+    """
+    每隔多少秒清理一次过期和超出的状态信息（环境变量 TASK_CLEANUP_INTERVAL 优先）
+    """
+    DEFAULT_THREAD_JOIN_TIMEOUT = 2
+    """
+    shutdown() 最多等后台线程、清理线程退出多少秒，两类各算一次
+    """
+    DEFAULT_TASK_TIMEOUT = None
+    """
+    任务跑了多少秒后算超时，不会强行停止任务。None 表示不设超时（环境变量 TASK_TIMEOUT 优先）
+    """
+    DEFAULT_TASK_PRIORITY = 5
+    """
+    ``submit_task`` 不传 ``priority`` 时用的优先级，数字越小越先执行
+    """
 
     # 工作线程配置常量
-    DEFAULT_MIN_MAX_WORKERS = 4  # 最大工作线程数的最小值
-    CPU_MULTIPLIER = 4  # CPU核心数的倍数，用于计算最大工作线程数
+    DEFAULT_MIN_MAX_WORKERS = 4
+    """
+    后台线程数上限的最小值
+    """
+    CPU_MULTIPLIER = 4
+    """
+    后台线程数上限 = max(DEFAULT_MIN_MAX_WORKERS, CPU 核数 × CPU_MULTIPLIER)
+    """
 
     _instance_lock = threading.Lock()
     _instances: Dict[str, "TaskManager"] = {}
@@ -58,30 +105,27 @@ class TaskManager:
 
     def __new__(cls, instance_key: str = "default") -> "TaskManager":
         """
-        单例模式实现
+        返回这个名字对应的任务池，还没有的话就创建
 
-        使用双重检查锁定模式确保线程安全。
-        支持通过 instance_key 创建多个不同的单例实例。
-
-        使用场景：
-        - 默认情况下，使用 "default" 作为 instance_key，所有调用返回同一个实例
-        - 如果需要多个独立的任务管理器实例（例如：不同业务模块使用不同的管理器），可以使用不同的 instance_key，每个 key 对应一个独立的单例实例
-
-        示例::
-
-            # 获取默认实例
-            manager1 = TaskManager()
-            manager2 = TaskManager()  # manager1 和 manager2 是同一个实例
-
-            # 获取不同业务模块的独立实例
-            order_manager = TaskManager(instance_key="order")
-            payment_manager = TaskManager(instance_key="payment")  # 独立的实例
+        每个 ``instance_key`` 对应一个任务池：名字相同，拿到的就是同一个，它们
+        共用同一批后台线程和同一份任务状态。创建时会读取环境变量里的配置，并
+        启动后台线程和清理线程。
 
         Args:
-            instance_key: 实例键名，默认为 "default"。不同的 key 对应不同的单例实例。
+            instance_key: 任务池的名字，默认为 "default"
 
         Returns:
-            TaskManager: 任务管理器实例（单例）
+            TaskManager: 这个名字对应的任务池
+
+        Example:
+            ```python
+            from fish_async_task import TaskManager
+
+            manager = TaskManager()  # 默认名字的任务池
+            orders = TaskManager(instance_key="orders")  # 另一个任务池
+            print(manager is TaskManager())  # True：同一个名字取到的是同一个任务池
+            print(manager is orders)  # False
+            ```
         """
         if instance_key not in cls._instances:
             with cls._instance_lock:
@@ -364,56 +408,52 @@ class TaskManager:
         **kwargs: Any,
     ) -> str:
         """
-        提交任务到任务队列
+        把一个函数放到后台去跑，马上返回任务 ID
 
-        此方法是线程安全的，可以在多个线程中并发调用。
-        任务会被添加到队列中，由工作线程按优先级异步执行。
+        可以在多个线程里同时调用。任务先排队，由后台线程按优先级执行。
 
         Args:
-            func: 要执行的任务函数
-            *args: 任务函数的 positional 参数
-            block: 如果队列已满，是否阻塞等待。默认为 False。
-            timeout: 阻塞等待的超时时间（秒）。仅在 block=True 时有效。
-                     如果为 None，则无限等待。默认为 None。
-            priority: 任务优先级，数字越小优先级越高。默认为 None
-                     （使用 DEFAULT_TASK_PRIORITY = 5）。有效范围
-                     [0, 2**31 - 2]。同优先级任务按提交时间近似 FIFO。
-            **kwargs: 任务函数的关键字参数
+            func: 要执行的函数
+            *args: 传给任务函数的位置参数
+            block: 排队的位置满了时，是等一等（True）还是立刻报错（False）。默认 False
+            timeout: 最多等多久（秒），只在 ``block=True`` 时有用。None 表示一直
+                等到有位置，默认 None
+            priority: 优先级，数字越小越先执行。None 表示用默认值
+                DEFAULT_TASK_PRIORITY（5）。有效范围 [0, 2**31 - 2]；优先级相同的
+                任务，大致先提交的先执行
+            **kwargs: 传给任务函数的关键字参数
 
         Returns:
-            str: 任务ID（UUID格式的字符串）
+            str: 任务 ID（一串字符串，当前实现生成 UUID），之后用它查进度、取结果
+                或取消任务
 
         Raises:
-            TaskQueueFullError: 当队列已满且 block=False 时抛出
-            ValueError: priority 不是 int 或超出有效范围
-            RuntimeError: shutdown 之后提交（与 ThreadPoolExecutor 语义对齐）
+            TaskQueueFullError: 排队的位置满了：``block=False`` 时立刻抛出；
+                ``block=True`` 时等到 ``timeout`` 还没等到位置也抛出
+            ValueError: ``priority`` 不是整数（bool 也不行），或者超出有效范围
+            RuntimeError: 任务池已经 ``shutdown``（和 ThreadPoolExecutor 一样）
 
         Note:
-            - 任务函数应该是线程安全的
-            - block、timeout、priority 是保留关键字参数，不会传递给任务函数；
-              任务函数如需同名参数请通过 functools.partial 或改名规避
-            - 如果 block=False 且队列已满，会抛出 TaskQueueFullError 异常
-            - 如果 block=True，会阻塞等待直到队列有空间或超时
-            - 提交后任务状态为"pending"，执行时变为"running"，完成后变为"completed"或"failed"
-            - shutdown 之后的提交抛 RuntimeError（检查不加锁，不占提交热路径）；
-              与 shutdown 并发竞争的提交存在固有的"检查后使用"窗口，极小概率
-              入队后无人认领（不产生状态记录），顺序调用不受影响
+            - 几个任务可能同时执行，共用的数据要自己加锁
+            - ``block``、``timeout``、``priority`` 是 ``submit_task`` 自己要用的参数，
+              不会传给任务函数；任务函数刚好需要同名的参数时，用
+              ``functools.partial`` 包一层，或者给参数换个名字
+            - 任务的状态从 pending（排队中）开始，开始执行时变成 running，结束时
+              是 completed、failed 或 cancelled
+            - 已知情况：和 ``shutdown()`` 同时发生的提交，极小概率被收下却没有线程
+              执行，也查不到状态；先提交、后关闭的正常顺序不受影响
 
         Example:
-            >>> def my_task(name: str, value: int) -> str:
-            ...     return f"Task {name} completed with value {value}"
-            >>>
-            >>> manager = TaskManager()
-            >>> # 非阻塞模式提交任务
-            >>> task_id = manager.submit_task(my_task, "task1", value=100)
-            >>>
-            >>> # 高优先级任务（数字越小优先级越高）
-            >>> task_id = manager.submit_task(my_task, "urgent", value=1, priority=1)
-            >>>
-            >>> # 阻塞模式提交任务（最多等待10秒）
-            >>> task_id = manager.submit_task(
-            ...     my_task, "task2", value=200, block=True, timeout=10.0
-            ... )
+            ```python
+            from fish_async_task import TaskManager
+
+            manager = TaskManager(instance_key="demo")
+            task_id = manager.submit_task(pow, 2, 10)
+            manager.submit_task(print, "紧急", priority=1)  # 数字越小越先执行
+            # 排队的位置满了时最多等 5 秒；等不到就抛 TaskQueueFullError
+            manager.submit_task(pow, 3, 5, block=True, timeout=5)
+            print(manager.get_task_result(task_id, timeout=5))  # 1024
+            ```
         """
         # shutdown 后拒收（TPE 对齐）：docstring 承诺"停止接受新任务"，
         # 此前实现却静默入队，无 worker 认领、状态永驻 pending。复用
@@ -462,31 +502,35 @@ class TaskManager:
 
     def get_task_status(self, task_id: str) -> Optional[TaskStatusDict]:
         """
-        获取任务状态
+        查任务此刻的状态，不等待；查不到时返回 None
 
-        此方法是线程安全的，可以在多个线程中并发调用。
+        返回的状态字典按任务所处的阶段带有不同的字段：排队中只有 ``status`` 和
+        ``submit_time``，开始执行后多出 ``start_time``，结束后多出 ``end_time``；
+        成功时有 ``result``（任务返回 ``None`` 时没有这个字段），出错时有
+        ``error``。完整的字段说明见 ``TaskStatusDict``。
+
+        可以在多个线程里同时调用。任务的状态不是每变一次就写一次，而是攒一小批
+        一起写，所以“正在执行”要过一小会儿才查得到；很短的任务可能从
+        ``pending`` 直接变成 ``completed``。
 
         Args:
-            task_id: 任务ID（由 submit_task 返回的字符串）
+            task_id: 任务 ID（``submit_task`` 返回的字符串）
 
         Returns:
-            Optional[TaskStatusDict]: 任务状态字典，包含以下字段：
-                - status: 任务状态（"pending"、"running"、"completed"、"failed"）
-                - submit_time: 提交时间（Unix时间戳，可选）
-                - start_time: 开始执行时间（Unix时间戳，可选）
-                - end_time: 结束时间（Unix时间戳，可选）
-                - result: 任务执行结果（仅当status为"completed"时存在）
-                - error: 错误信息（仅当status为"failed"时存在）
-
-            如果任务不存在或已被清理，则返回 None
+            Optional[TaskStatusDict]: 状态字典；任务不存在（没提交过，或者状态信息
+                已经被清掉）时返回 None
 
         Example:
-            >>> task_id = manager.submit_task(my_task, "task1")
-            >>> status = manager.get_task_status(task_id)
-            >>> if status:
-            ...     print(f"任务状态: {status['status']}")
-            ...     if status['status'] == 'completed':
-            ...         print(f"结果: {status.get('result')}")
+            ```python
+            from fish_async_task import TaskManager
+
+            manager = TaskManager(instance_key="status-demo")
+            task_id = manager.submit_task(sorted, [3, 1, 2], reverse=True)
+            manager.get_task_result(task_id, timeout=5)  # 等任务跑完
+            status = manager.get_task_status(task_id)
+            print(status["status"])  # completed
+            print(status["result"])  # [3, 2, 1]
+            ```
         """
         # 刷新待处理的批量更新，确保返回最新状态
         self._flush_status_pipeline()
@@ -511,18 +555,32 @@ class TaskManager:
 
     def clear_task_status(self, task_id: Optional[str] = None) -> None:
         """
-        清除指定任务状态或所有任务状态
+        清除任务的状态信息：一个任务的，或者全部的
 
-        此方法是线程安全的，可以在多个线程中并发调用。
+        可以在多个线程里同时调用。清除只动状态信息，不影响任务本身：还在执行的
+        任务照常执行；已经取消、还没开始执行的任务，之后也不会被执行。
+
+        清除之后 ``get_task_status`` 查不到这个任务。已经结束的任务就此查不到，
+        ``get_task_result``、``get_future``、``wait`` 传它的 ID 会抛 ``ValueError``。
+
+        任务还在执行时清除，信息不会一直空着：任务结束时会重新写入一份状态
+        信息（有状态和起止时间，没有提交时间）。想彻底清掉某个任务的，等它
+        跑完再清除。
 
         Args:
-            task_id: 要清除的任务ID。如果为None，则清除所有任务状态。
+            task_id: 要清除的任务 ID；``None`` 表示清除全部任务的状态信息
 
-        Note:
-            - 清除任务状态不会影响正在执行的任务
-            - 清除后，get_task_status将返回None
-            - 不影响尚未出队的已取消任务：它们在出队时照常被丢弃，
-              不会因为状态记录被清除而执行
+        Example:
+            ```python
+            from fish_async_task import TaskManager
+
+            manager = TaskManager(instance_key="clear-demo")
+            task_id = manager.submit_task(abs, -1)
+            manager.get_task_result(task_id, timeout=5)
+
+            manager.clear_task_status(task_id)
+            print(manager.get_task_status(task_id))  # None
+            ```
         """
         # 先排空状态缓冲再清除：任务刚结束时它的 running / completed 更新
         # 可能还在批量缓冲里。不排空的话，清除之后这些更新才落库，把刚清掉
@@ -548,69 +606,58 @@ class TaskManager:
 
     def get_cancel_event(self, task_id: str) -> Optional[threading.Event]:
         """
-        获取任务的协作取消事件（仅 task_timeout 配置模式）
+        取任务的“该停了”信号；没设置 ``TASK_TIMEOUT`` 时返回 None
 
-        协作式检查点配方：任务函数内
+        设置了 ``TASK_TIMEOUT`` 之后，到了时间：等待的一方收到 TimeoutError，任务
+        这边拿到的是一个被触发的 Event。线程没法从外面强行停掉，任务要在自己的
+        循环里看一眼这个信号，发现生效了就尽快退出：
 
-            tid = current_task_id.get()
-            ev = manager.get_cancel_event(tid)
-            if ev is not None and ev.is_set():
-                return  # 尽早退出，避免超时后仍空转
+        ```python no-run
+        # no-run: 任务函数里面的片段；完整示例见文档的“取消与超时”一页
+        ev = manager.get_cancel_event(current_task_id.get())
+        if ev is not None and ev.is_set():
+            return  # 时间到了，不再继续，尽早退出
+        ```
 
-        超时到点时执行器置位事件，任务函数据此尽早退出。Python 线程
-        不可强杀：超时=停止等待+协作信号，迟到的真实结果被丢弃，
-        任务状态以 failed(TimeoutError) 终结。
+        到了时间时：等待的一方收到 TimeoutError，任务的状态变成 failed（错误信息
+        是执行超时），任务之后才给出的返回值被丢掉。``TASK_TIMEOUT`` 是在创建
+        任务池时读取的，要先设置再创建任务池；完整写法见文档的“取消与超时”一页。
 
         Args:
-            task_id: 任务ID（由 submit_task 返回的字符串；任务函数内
-                通常经 current_task_id.get() 获取）
+            task_id: 任务 ID（``submit_task`` 返回的字符串；在任务函数里用
+                ``current_task_id.get()`` 取）
 
         Returns:
-            Optional[threading.Event]: task_timeout 已配置且事件未清理
-                时返回事件对象（同一任务多次调用共享同一对象）；
-                未配置 task_timeout、任务不存在或已完成清理时返回 None
-                （不提供永不置位的占位事件）
+            Optional[threading.Event]: 设置了 ``TASK_TIMEOUT``、任务存在且还没结束
+                时，返回那个信号（同一个任务多次调用，拿到的是同一个）；其他情况
+                返回 None
         """
         return self.task_executor.get_cancel_event(task_id)
 
     def get_future(self, task_id: str) -> TaskFuture:
         """
-        获取任务句柄（concurrent.futures.Future 子类）
+        拿一个和标准库 ``concurrent.futures.Future`` 用法相同的对象，用它等结果、取异常、挂回调
 
-        事件驱动完成通知的入口：任务完成时句柄即时回填（不等批量
-        状态刷新），result() 等待零轮询；add_done_callback 注册完成
-        回调。任务未完成前多次调用共享同一句柄。
-
-        句柄取消与任务取消不分叉：TaskFuture.cancel() 委托
-        cancel_task——待命任务真正阻止执行并返回 True，已运行/终态
-        返回 False，与 concurrent.futures.Future.cancel 语义一致。
+        任务一跑完，结果就送进这个对象，``result()`` 不用反复去问。任务跑完之前
+        多次调用，拿到的都是同一个对象。它的 ``cancel()`` 做的就是 ``cancel_task``：
+        还没开始的任务取消成功，并保证不会执行；已经在跑或已经结束的返回 False。
 
         Args:
-            task_id: 任务ID（由 submit_task 返回的字符串）
+            task_id: 任务 ID（``submit_task`` 返回的字符串）
 
         Returns:
-            TaskFuture: 任务句柄（concurrent.futures.Future 子类，
-                可与 as_completed/wait 等生态组合子直接混用）
+            TaskFuture: 可以直接交给 ``concurrent.futures`` 的 ``wait``、
+                ``as_completed`` 等函数使用
 
         Raises:
-            ValueError: task_id 对应的任务不存在（从未提交或状态已被清理）
+            ValueError: 任务不存在（没提交过，或者状态信息已经被清掉）
 
         Note:
-            - future.running() 恒为 False（终态前未接线 RUNNING
-              翻转；cancelled 终态走 cancel→set_running_or_notify_
-              cancel 双步，落 CANCELLED_AND_NOTIFIED 不经 RUNNING）；
-              判断执行状态请用 get_task_status
-            - 任务失败时 future.result()/exception() 给出原始异常
-              对象（类型与消息保真，__traceback__ 已剥离）；
-              仅字符串错误（如任务被中断）回退 RuntimeError
-            - 任务函数抛出的任何异常（含 SystemExit 等 BaseException 子类）
-              均落 failed 终态，句柄以原始异常对象回填；KeyboardInterrupt
-              例外——记录后继续上抛，句柄回退 RuntimeError
-
-        Example:
-            >>> future = manager.get_future(task_id)
-            >>> future.add_done_callback(lambda f: print("done"))
-            >>> result = future.result(timeout=10)
+            - 任务失败时，``result()`` 再抛任务自己的异常，``exception()`` 返回它
+            - 任务跑完之前 ``running()`` 一直是 False；想知道任务是不是正在执行，
+              用 ``get_task_status``
+            - 已知情况：``shutdown()`` 时还在排队、之后不会再执行的任务，这个对象
+              一直不会有结果，不带超时的 ``result()`` 会一直等下去
         """
         status = self.get_task_status(task_id)
         if status is None:
@@ -652,37 +699,35 @@ class TaskManager:
         return_when: str = "ALL_COMPLETED",
     ) -> Tuple[Set[str], Set[str]]:
         """
-        批量等待任务到达终态，返回 (已完成ID集合, 未完成ID集合)
+        一次等一批任务跑完，返回（已完成的 ID，没完成的 ID）两组
 
-        事件驱动：基于 get_future 句柄委托 concurrent.futures.wait，
-        语义逐字对齐 stdlib——return_when 支持 "ALL_COMPLETED" /
-        "FIRST_COMPLETED" / "FIRST_EXCEPTION"（任一 failed 或全部
-        终态即返回；cancelled 计入已完成）；超时返回部分结果不抛。
-        不做结果聚合——取值请用 get_task_result 或 get_future().result()。
+        用法和 ``concurrent.futures.wait`` 一样，只是传入的是任务 ID。已取消的任务
+        算已完成。任务一跑完立刻返回，不用反复去问。这里只负责等，不替你取结果：
+        取结果用 ``get_task_result`` 或 ``get_future().result()``。
 
         Args:
-            task_ids: 任务ID可迭代对象（重复ID自动去重）
-            timeout: 最长等待秒数；None 表示不限时
-            return_when: 返回时机，同 concurrent.futures.wait
+            task_ids: 任务 ID 的列表（任何可以遍历的对象），重复的 ID 自动去掉
+            timeout: 最多等多少秒，None 表示一直等到满足返回条件。到了时间还没
+                满足，直接返回当时的结果，不报错
+            return_when: 什么时候返回，和 ``concurrent.futures.wait`` 一样：
+                ``"ALL_COMPLETED"``（默认）等全部跑完；``"FIRST_COMPLETED"`` 有一
+                个跑完就返回；``"FIRST_EXCEPTION"`` 有一个失败就返回，都没失败就
+                等全部跑完
 
         Returns:
-            Tuple[Set[str], Set[str]]: (done_ids, not_done_ids)，
-                两者并集恒等于去重后的输入集合
+            Tuple[Set[str], Set[str]]: (``done``, ``not_done``)，两组加起来就是去重后的
+                全部输入
 
         Raises:
-            ValueError: 任一 task_id 不存在（从未提交或状态已被清理）
-
-        Example:
-            >>> done, pending = manager.wait(task_ids, timeout=5)
-            >>> done, _ = manager.wait(task_ids, return_when="FIRST_COMPLETED")
+            ValueError: 有不认识的 ID（没提交过，或者状态信息已经被清掉）
         """
         future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
         done, _ = _wait(list(future_to_id), timeout=timeout, return_when=return_when)
         done_ids = {future_to_id[fut] for fut in done}
         # stdlib wait 按 CANCELLED_AND_NOTIFIED/FINISHED 分区；两步取消
         # 回填的间隙（等待者回调在第一步 Future.cancel 即被同步唤醒并
-        # 分区，可能读到裸 CANCELLED 态）会漏计。任务级语义
-        # "cancelled=已终态"（预注册口径）以 cancelled() 显式归并补偿
+        # 分区，可能读到裸 CANCELLED 态）会漏计。按任务级语义
+        # "cancelled 即终态"，用 cancelled() 显式归并补偿
         cancelled_ids = {tid for fut, tid in future_to_id.items() if fut.cancelled()}
         done_ids |= cancelled_ids
         return done_ids, set(future_to_id.values()) - done_ids
@@ -693,28 +738,24 @@ class TaskManager:
         timeout: Optional[float] = None,
     ) -> Iterator[str]:
         """
-        按完成顺序迭代产出 task_id（事件驱动，零轮询）
+        谁先跑完，先给出谁的 ID
 
-        基于 get_future 句柄委托 concurrent.futures.as_completed：
-        任务完成即时唤醒迭代器（不等批量状态刷新），产出顺序即
-        实际完成顺序。迭代是惰性的——进入迭代器才会做存在性检查
-        与句柄注册（与 stdlib 同为生成器口径）。
+        用法和 ``concurrent.futures.as_completed`` 一样，只是传入的是任务 ID。
+        任务一跑完就给出，不等下一次状态写入。ID 是不是存在，要到开始遍历时才
+        检查：传入的 ID 里有不认识的，那时才会抛出。
 
         Args:
-            task_ids: 任务ID可迭代对象（重复ID自动去重）
-            timeout: 最长等待秒数；None 表示不限时。到点仍未全部
-                完成则抛 TimeoutError（已完成部分不再产出）
+            task_ids: 任务 ID 的列表（任何可以遍历的对象），重复的 ID 自动去掉
+            timeout: 最多等多少秒，None 表示不限时。到了时间还有任务没跑完就抛
+                TimeoutError，之前已经给出的 ID 不受影响
 
         Yields:
-            str: 按完成顺序排列的 task_id
+            Iterator[str]: 按跑完的先后给出的任务 ID。取结果用 ``get_task_result``
+                或 ``get_future().result()``
 
         Raises:
-            ValueError: 任一 task_id 不存在（首次迭代时抛出）
-            TimeoutError: timeout 到点仍有任务未完成（内建 TimeoutError）
-
-        Example:
-            >>> for tid in manager.as_completed(task_ids, timeout=30):
-            ...     print(tid, manager.get_task_result(tid))
+            ValueError: 有不认识的 ID（开始遍历时抛出）
+            TimeoutError: 到了 ``timeout`` 还有任务没跑完
         """
         future_to_id: dict[Future, str] = {self.get_future(tid): tid for tid in task_ids}
         try:
@@ -733,40 +774,32 @@ class TaskManager:
         poll_interval: float = 0.05,
     ) -> Any:
         """
-        阻塞等待任务完成并返回其结果
+        等任务跑完，返回它的结果
 
-        首查即为终态时直接返回/抛出（零额外分配）；任务尚未完成时
-        转为事件驱动等待（Future Condition notify，完成即时唤醒，
-        零轮询）。任务成功时返回其结果；任务失败时重抛任务函数抛出
-        的原始异常（类型与消息保真）；此方法是线程安全的，可以在
-        多个线程中并发调用。
+        任务还没跑完就等，跑完立刻返回。可以在多个线程里同时等同一个任务。
 
         Args:
-            task_id: 任务ID（由 submit_task 返回的字符串）
-            timeout: 最长等待时间（秒）。None 表示一直等待。默认为 None。
-            poll_interval: 已废弃（事件驱动后不再轮询），仅为向后兼容
-                保留；仍校验必须大于 0。
+            task_id: 任务 ID（``submit_task`` 返回的字符串）
+            timeout: 最多等多少秒，None 表示一直等到任务跑完
+            poll_interval: 已经不起作用，只是为了兼容才保留（仍然要求大于 0）
 
         Returns:
-            Any: 任务执行结果（与任务函数的返回值一致）
+            Any: 任务函数的返回值
 
         Raises:
-            ValueError: task_id 对应的任务不存在（从未提交或状态已被清理），
-                或 poll_interval <= 0
-            TimeoutError: 在 timeout 时间内任务未完成（内建 TimeoutError）
-            CancelledError: 任务已被 cancel_task 取消
-                （concurrent.futures.CancelledError，BaseException 子类——
-                不会被 except Exception 捕获，与 Future.result() 口径一致）
-            BaseException: 任务失败时重抛任务函数抛出的原始异常
-                （类型与消息保真；异常的 __traceback__ 已剥离；
-                任务自身抛出的 TimeoutError/CancelledError 原样重抛，
-                不与等待超时/取消信号混淆）
-            RuntimeError: 任务失败且原始异常已被清理（clear_task_status
-                或注册表容量淘汰）时的回退行为，异常信息附在消息中
+            ValueError: 任务不存在（没提交过，或者状态信息已经被清掉）
+            TimeoutError: 等了 ``timeout`` 这么久任务还没跑完。任务本身不受影响，
+                继续在跑
+            CancelledError: 任务已经被 ``cancel_task`` 取消。可以单独捕获
+                ``concurrent.futures.CancelledError``，把取消和其他错误分开处理
+            BaseException: 任务失败时，再抛任务函数抛出的原始异常
+            RuntimeError: 任务失败了，但拿不到原始的异常对象：它已经被清掉，
+                或者任务是因为 KeyboardInterrupt 而中断的
 
-        Example:
-            >>> task_id = manager.submit_task(my_task)
-            >>> result = manager.get_task_result(task_id, timeout=10)
+        Note:
+            任务函数自己抛出 TimeoutError 或 CancelledError 时，这里也是原样再抛，
+            和“等不下去了”“任务被取消”时抛的是同一种异常；想区分，让任务函数换
+            一种异常
         """
         if poll_interval <= 0:
             raise ValueError(f"poll_interval 必须大于 0，当前为 {poll_interval}")
@@ -811,37 +844,29 @@ class TaskManager:
 
     def cancel_task(self, task_id: str) -> bool:
         """
-        取消尚未开始执行的任务
+        取消还没开始执行的任务，返回是否取消成功
 
-        语义对齐 concurrent.futures.Future.cancel()：
-        - 任务仍在待命队列中 → 写入 cancelled 终态并阻止执行，返回 True
-        - 已开始执行 / 已进入终态 / 未知 ID → 返回 False，无任何副作用
+        用法和 ``concurrent.futures.Future.cancel()`` 一样：
 
-        已进入 running 的任务不会被强制终止（线程模型限制，与
-        concurrent.futures 一致）。取消通过墓碑 + 出队侧原子认领实现：
-        worker 出队后、执行前发现墓碑即丢弃任务，保证返回 True 的任务
-        不会被执行。
+        - 任务还在排队：立刻取消，并保证它不会被执行，返回 True
+        - 任务已经开始执行、已经结束，或者 ID 不认识：返回 False，什么都不做
 
-        关于状态可见性滞后：running 状态经批量刷新落库（默认 0.1s 内
-        可见），但出队认领先于任何状态写入，所以"返回 True 的任务不会
-        被执行"不受刷新滞后影响——哪怕任务刚被出队、running 尚未可见，
-        取消与认领二者也只有一个能成立。返回 False 只说明任务已被
-        worker 认领（即将或正在执行）或已是终态，不等于它此刻正在运行。
+        线程没法从外面强行停掉，所以已经在运行的任务取消不了。返回 False 只说明
+        后台线程已经把这个任务拿去处理了（或者任务已经结束），不是说它此刻一定
+        正在执行。
 
-        取消成功之后再清除该任务的状态记录（clear_task_status，单个或
-        全部）也不影响取消：墓碑保留到 worker 出队认领时清除，任务照常
-        被丢弃（此后查不到它的状态，因为它已被清除）。
+        取消成功之后再清除它的状态信息（``clear_task_status``）不影响取消，这个
+        任务之后也不会被执行。
 
         Args:
-            task_id: 任务ID（由 submit_task 返回的字符串）
+            task_id: 任务 ID（``submit_task`` 返回的字符串）
 
         Returns:
-            bool: 任务是否被成功取消
+            bool: 任务是否被取消成功
 
-        Example:
-            >>> task_id = manager.submit_task(long_task)
-            >>> manager.cancel_task(task_id)
-            True
+        Note:
+            已取消的任务用 ``get_task_result`` 取结果会抛
+            ``concurrent.futures.CancelledError``；它的状态是 "cancelled"
         """
         status = self.get_task_status(task_id)
         if status is None or status["status"] != "pending":
@@ -872,21 +897,25 @@ class TaskManager:
 
     def shutdown(self) -> None:
         """
-        关闭任务管理器
+        关闭任务池：不再接收任务，等后台线程退出，清空所有任务的状态信息
 
-        优雅关闭流程：
-        1. 清除运行标志，停止接受新任务
-        2. 取消所有活动的 Timer
-        3. 发送退出信号给所有工作线程
-        4. 等待所有工作线程退出
-        5. 唤醒清理线程并等待其退出
-        6. 清理所有资源（线程列表、任务队列等）
-        7. 关闭状态写入面，再清空状态表（in-flight 任务迟到的状态写入
-           一律丢弃；清空是最后一步，状态表此后保持稳定）
+        关闭之后：
 
-        注意：如果多次调用，只有第一次调用会生效。
-        shutdown 之后对象进入一致拒收态：submit_task 抛 RuntimeError，
-        状态查询恒返回 None（不会出现"幽灵复活"状态）。
+        - ``submit_task`` 抛 RuntimeError
+        - ``get_task_status`` 返回 None，``get_task_result`` 抛 ValueError
+        - 还在排队的任务不会被执行；正在运行的任务最多再等 2 秒左右
+          （DEFAULT_THREAD_JOIN_TIMEOUT），还没跑完的不再等，让它在后台自己跑完，
+          之后给出的结果被丢掉
+
+        可以重复调用，只有第一次生效。已经关闭的任务池不能重新打开，想重头来
+        得先 ``destroy_instance``。用在 ``with`` 语句里时，离开 ``with`` 块会自动
+        调用它。
+
+        Note:
+            - 已知情况：和 ``shutdown()`` 同时发生的提交，极小概率被收下却没有
+              线程执行
+            - 用同一个 ``instance_key`` 拿到的都是这个任务池，关闭它会影响到所有
+              用到它的地方
         """
         if not self._running_event.is_set():
             self.logger.info("任务管理器已经关闭，跳过重复关闭")
@@ -928,15 +957,23 @@ class TaskManager:
 
     def __enter__(self) -> "TaskManager":
         """
-        上下文管理器入口，返回管理器自身
+        进入 ``with`` 块时返回任务池本身；离开时自动调用 ``shutdown()``
 
-        Returns:
-            TaskManager: 当前任务管理器实例
+        离开 ``with`` 块就关闭了这个名字对应的任务池。之后用同一个名字再取，
+        拿到的还是这个已经关闭的，提交会被拒绝；想重头来得先 ``destroy_instance``。
 
         Example:
-            >>> with TaskManager() as manager:
-            ...     task_id = manager.submit_task(my_task)
-            ...     result = manager.get_task_result(task_id, timeout=10)
+            ```python
+            from fish_async_task import TaskManager
+
+            with TaskManager(instance_key="report") as manager:
+                manager.submit_task(len, [1, 2, 3])
+
+            try:
+                manager.submit_task(len, [1])
+            except RuntimeError as e:
+                print(e)  # cannot submit tasks after shutdown
+            ```
         """
         return self
 
@@ -958,28 +995,31 @@ class TaskManager:
     @classmethod
     def destroy_instance(cls, instance_key: str = "default") -> bool:
         """
-        销毁指定的单例实例
+        销毁一个任务池：它还在运行的话先关闭，然后把它移除
 
-        清理并移除指定的单例实例，释放相关资源。
-        适用于需要完全释放 TaskManager 资源的场景。
+        之后用同一个名字再取，会得到一个全新的任务池。
 
         Args:
-            instance_key: 要销毁的实例键名，默认为 "default"
+            instance_key: 任务池的名字，默认为 "default"
 
         Returns:
-            bool: 如果实例存在并被销毁则返回 True，否则返回 False
+            bool: 任务池存在并被销毁返回 True，不存在返回 False
 
         Example:
-            >>> # 销毁默认实例
-            >>> TaskManager.destroy_instance()
-            >>>
-            >>> # 销毁特定实例
-            >>> TaskManager.destroy_instance("order")
+            ```python
+            from fish_async_task import TaskManager
+
+            manager = TaskManager(instance_key="order")
+            print(TaskManager.destroy_instance("order"))  # True
+            print(TaskManager.destroy_instance("order"))  # False：上一步已经销毁
+            # 销毁之后，同一个名字会得到一个全新的任务池
+            print(TaskManager(instance_key="order") is manager)  # False
+            ```
 
         Note:
-            - 销毁后，再次创建相同 instance_key 的实例会重新初始化
-            - 如果实例正在运行中，会先调用 shutdown() 清理资源
-            - 此方法是线程安全的
+            - 销毁之后，用同一个 ``instance_key`` 会得到一个全新的任务池
+            - 任务池还在运行时，会先调用 ``shutdown()``
+            - 可以在多个线程里同时调用
         """
         with cls._instance_lock:
             if instance_key in cls._instances:

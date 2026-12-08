@@ -1,0 +1,5 @@
+# 构建文档站点与生成 API 参考页所需的依赖（不需要编译 Rust 扩展）
+mkdocs==1.6.1
+mkdocs-material==9.8.2
+griffe==2.4.1
+jieba==0.42.1

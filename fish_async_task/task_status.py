@@ -1206,14 +1206,17 @@ class PendingCancelRegistry:
 
 class TaskFuture(Future):
     """
-    任务句柄（concurrent.futures.Future 薄子类）
+    和标准库 ``concurrent.futures.Future`` 用法相同的对象，由
+    ``TaskManager.get_future`` 返回
 
-    与标准库 Future 的唯一差异：cancel() 委托给 TaskManager.cancel_task，
-    保证"句柄取消"与"任务取消"不分叉——待命任务返回 True 并真正阻止
-    执行（状态写 cancelled、worker 出队侧丢弃），已运行/终态任务返回
-    False。result()/exception()/add_done_callback()/done()/cancelled()
-    等其余行为与标准库完全一致，可与 as_completed/wait 等生态组合子
-    直接混用。
+    用它等结果（``result``）、取异常（``exception``）、挂完成回调
+    （``add_done_callback``），用法和标准库的 ``Future`` 一样，也可以直接交给
+    ``concurrent.futures`` 的 ``wait``、``as_completed``。唯一的区别是
+    ``cancel()``：它做的是 ``TaskManager.cancel_task``，排队中的任务取消后保证
+    不会被执行。
+
+    已知情况：``shutdown()`` 时还在排队、之后不会再执行的任务，这个对象一直
+    不会有结果，不带超时的 ``result()`` 会一直等下去。
     """
 
     def __init__(self, task_id: str, cancel_delegate: Optional[Callable[[str], bool]]):
@@ -1229,7 +1232,12 @@ class TaskFuture(Future):
         return self._task_id
 
     def cancel(self) -> bool:
-        """委托 TaskManager.cancel_task（语义对齐 Future.cancel）"""
+        """
+        取消还没开始执行的任务，返回是否取消成功
+
+        做的就是 ``TaskManager.cancel_task``：还在排队的任务取消成功，并保证不会
+        执行，返回 True；已经在运行或已经结束的返回 False
+        """
         if self._cancel_delegate is None:
             return False
         return self._cancel_delegate(self._task_id)

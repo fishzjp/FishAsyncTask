@@ -363,5 +363,10 @@ def get_priority_queue(maxsize: int = 1000) -> PriorityTaskQueueAdapter:
 
 
 def is_rust_available() -> bool:
-    """检查 Rust 扩展是否可用"""
+    """
+    这个库的核心用的是哪一份实现
+
+    True 表示用的是 Rust 那份，False 表示装不上、自动换成了纯 Python 那份；
+    两种情况用法完全一样。想在安装后确认一下，在解释器里调用它即可
+    """
     return _rust_available()
