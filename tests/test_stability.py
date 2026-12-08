@@ -25,11 +25,6 @@ from fish_async_task.task_status import FutureRegistry
 _TERMINAL = ("completed", "failed", "cancelled")
 
 
-def _live_workers() -> int:
-    """还活着的后台工作线程数（按线程名统计）"""
-    return sum(1 for thread in threading.enumerate() if thread.name.startswith("TaskWorker"))
-
-
 def _wait_terminal(manager: TaskManager, task_id: str, timeout: float = 10.0) -> dict:
     """轮询直至任务进入终态（completed/failed/cancelled）"""
     deadline = time.monotonic() + timeout
@@ -51,10 +46,6 @@ class _AbortTask(BaseException):
 
 def _raise_sysexit(code: int) -> None:
     raise SystemExit(code)
-
-
-def _quick_task(value: str) -> str:
-    return value
 
 
 def _raise_custom_base_exception() -> None:
@@ -156,22 +147,27 @@ class TestTaskBaseException:
         finally:
             manager.shutdown()
 
-    def test_keyboardinterrupt_keeps_worker_alive(self):
-        """任务函数抛 KeyboardInterrupt：执行它的线程不退出，之后的任务照常执行
+    def test_keyboardinterrupt_keeps_worker_alive(self, monkeypatch):
+        """任务抛出 KeyboardInterrupt 后，同一个工作线程还能接着执行任务"""
+        monkeypatch.delenv("TASK_TIMEOUT", raising=False)
+        monkeypatch.setattr(TaskManager, "DEFAULT_MIN_WORKERS", 1)
+        monkeypatch.setattr(TaskManager, "DEFAULT_MIN_MAX_WORKERS", 1)
+        monkeypatch.setattr(TaskManager, "CPU_MULTIPLIER", 0)
 
-        默认只有 1 个后台线程。它要是跟着异常退出了，之后提交的任务就没有
-        线程去执行，等它的代码会一直等到超时。
-        """
+        interrupted_on = []
+
+        def interrupt():
+            interrupted_on.append(threading.current_thread())
+            raise KeyboardInterrupt()
+
         manager = TaskManager(instance_key="stab_ki_worker")
         try:
-            interrupted = manager.submit_task(_raise_keyboard_interrupt)
-            status = _wait_terminal(manager, interrupted)
-            assert status["status"] == "failed"
-            assert status["error"] == "任务被中断"
+            interrupted = manager.submit_task(interrupt)
+            with pytest.raises(RuntimeError, match="任务被中断"):
+                manager.get_task_result(interrupted, timeout=5)
 
-            follow = manager.submit_task(_quick_task, "still-alive")
-            assert manager.get_task_result(follow, timeout=5) == "still-alive"
-            assert _live_workers() >= 1, "常驻的那个后台线程还在"
+            follow = manager.submit_task(threading.current_thread)
+            assert manager.get_task_result(follow, timeout=5) is interrupted_on[0]
         finally:
             manager.shutdown()
 
