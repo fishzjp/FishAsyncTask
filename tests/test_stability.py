@@ -3,7 +3,7 @@
 锁定生命周期缺陷的修复，逐项独立验收：
 - 任务函数抛 SystemExit 等异常：按普通任务失败处理（落 failed 终态、
   get_task_result 重抛原始异常、worker 存活、池不瘫痪）；
-  KeyboardInterrupt 既有"记录 + 上抛"行为不回退
+  KeyboardInterrupt 记为失败（"任务被中断"），执行它的 worker 不退出
 - shutdown 后状态表稳定：in-flight 任务迟到的终态写入被丢弃，不会
   出现"幽灵复活"，其等待者仍能拿到结果
 - shutdown 后 submit 拒收（与 ThreadPoolExecutor 对齐）：RuntimeError，
@@ -136,19 +136,38 @@ class TestTaskBaseException:
         finally:
             manager.shutdown()
 
-    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-    def test_keyboardinterrupt_behavior_preserved(self):
-        """KeyboardInterrupt 既有行为不回退：记录"任务被中断"+ failed 终态
-
-        filterwarnings：re-raise 的进程级中断语义保持，KI 从 worker 线程
-        穿出产生的线程未处理异常警告是该行为的伴生现象，非回归。
-        """
+    def test_keyboardinterrupt_records_failure(self):
+        """KeyboardInterrupt：任务记为失败（"任务被中断"），异常不再从线程里穿出"""
         manager = TaskManager(instance_key="stab_keyboardinterrupt")
         try:
             task_id = manager.submit_task(_raise_keyboard_interrupt)
             status = _wait_terminal(manager, task_id)
             assert status["status"] == "failed"
             assert status["error"] == "任务被中断"
+        finally:
+            manager.shutdown()
+
+    def test_keyboardinterrupt_keeps_worker_alive(self, monkeypatch):
+        """任务抛出 KeyboardInterrupt 后，同一个工作线程还能接着执行任务"""
+        monkeypatch.delenv("TASK_TIMEOUT", raising=False)
+        monkeypatch.setattr(TaskManager, "DEFAULT_MIN_WORKERS", 1)
+        monkeypatch.setattr(TaskManager, "DEFAULT_MIN_MAX_WORKERS", 1)
+        monkeypatch.setattr(TaskManager, "CPU_MULTIPLIER", 0)
+
+        interrupted_on = []
+
+        def interrupt():
+            interrupted_on.append(threading.current_thread())
+            raise KeyboardInterrupt()
+
+        manager = TaskManager(instance_key="stab_ki_worker")
+        try:
+            interrupted = manager.submit_task(interrupt)
+            with pytest.raises(RuntimeError, match="任务被中断"):
+                manager.get_task_result(interrupted, timeout=5)
+
+            follow = manager.submit_task(threading.current_thread)
+            assert manager.get_task_result(follow, timeout=5) is interrupted_on[0]
         finally:
             manager.shutdown()
 

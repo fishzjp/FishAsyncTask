@@ -247,9 +247,12 @@ class TaskExecutor:
             self.logger.debug("任务 %s 执行完成，耗时 %.2f秒", task_id, end_time - start_time)
 
         except KeyboardInterrupt:
+            # 到这里的 KeyboardInterrupt 都是任务函数自己抛的：Ctrl+C 产生的
+            # 只会出现在主线程。按任务失败处理，不再向外抛——此前外抛会让执行
+            # 它的线程直接退出，而且不会再补回来，默认只有 1 个线程，之后
+            # 提交的任务就永远没有人执行
             self._record_task_failure(task_id, start_time, "任务被中断")
             self.logger.warning(f"任务 {task_id} 被中断")
-            raise
         except TimeoutError as e:
             self._record_task_failure(task_id, start_time, e)
             self.logger.warning(f"任务 {task_id} 执行超时: {e}")
@@ -272,7 +275,6 @@ class TaskExecutor:
             # 线程静默死亡、task_done 计数腐化、状态冻结于 running、在飞
             # 等待句柄永不回填，min_workers=1 时池整体瘫痪。落终态 failed +
             # 原始异常入注册表（get_task_result 重抛原始类型），worker 存活。
-            # KeyboardInterrupt 不在此列：记录后继续上抛（进程级中断语义）。
             self._record_task_failure(task_id, start_time, e)
             self.logger.error(
                 f"任务 {task_id} 抛出 BaseException [{type(e).__name__}]: {e}", exc_info=True
