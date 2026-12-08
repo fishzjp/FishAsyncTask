@@ -3,7 +3,7 @@
 [![CI](https://github.com/fishzjp/FishAsyncTask/actions/workflows/ci.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/ci.yml)
 [![Code Quality](https://github.com/fishzjp/FishAsyncTask/actions/workflows/code-quality.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/code-quality.yml)
 [![Docs](https://github.com/fishzjp/FishAsyncTask/actions/workflows/docs.yml/badge.svg)](https://github.com/fishzjp/FishAsyncTask/actions/workflows/docs.yml)
-[![PyPI](https://img.shields.io/pypi/v/fish-async-task.svg)](https://pypi.org/project/fish-async-task/)
+[![PyPI](https://img.shields.io/pypi/v/fish-async-task?logo=pypi)](https://pypi.org/project/fish-async-task/)
 [![Python](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
