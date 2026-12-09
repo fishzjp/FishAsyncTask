@@ -11,7 +11,7 @@
 - `get_future(task_id)`：拿一个和标准库 `concurrent.futures.Future` 用法相同的对象，可以用 `result()`、`exception()`、`add_done_callback()`，也能直接交给标准库的 `wait`、`as_completed`。任务一跑完，等它的代码立刻返回，不用反复查询。对应的 `TaskFuture` 类也从包的顶层导出
   - 它的 `cancel()` 做的就是 `cancel_task`，返回值相同
   - 任务失败时，`result()` 再抛任务自己的异常。只有错误信息、没有原始异常对象的任务（比如被 `KeyboardInterrupt` 中断的），抛 `RuntimeError`
-  - 已知情况：任务跑完之前 `running()` 一直是 `False`，想知道任务是不是正在执行，用 `get_task_status`；`shutdown()` 时还在排队、之后不会再执行的任务，它对应的对象一直不会有结果（和 `ThreadPoolExecutor.shutdown()` 的默认行为一样）
+  - 已知情况：任务跑完之前 `running()` 一直是 `False`，想知道任务是不是正在执行，用 `get_task_status`；关闭任务池时还在排队的任务会被取消，它对应的对象进入已取消状态，`result()` 抛 `CancelledError`。已经在执行的任务不受影响，仍会给出结果
 - `wait(task_ids, timeout=None, return_when="ALL_COMPLETED")`：一次等一批任务，返回“已完成的 ID”和“没完成的 ID”两组。可以等全部跑完，也可以有一个跑完就返回（`"FIRST_COMPLETED"`），或者有一个失败就返回（`"FIRST_EXCEPTION"`）。已取消的任务算已完成。到了 `timeout` 还没等齐不报错，直接返回当时的结果。重复的 ID 自动去掉；遇到不认识的 ID 抛 `ValueError`
 - `as_completed(task_ids, timeout=None)`：谁先跑完，先给出谁的 ID。到了 `timeout` 还有没跑完的，抛 `TimeoutError`
 - `submit_task` 新增 `priority` 参数：数字小的先执行，默认 5。此前 README 里写了这个用法，但实际上 `priority` 会被当成任务函数的参数传过去，不起作用
@@ -23,6 +23,7 @@
 ### 行为变化
 
 - 任务池关闭时，尚未排进队列的提交（包括正在等位置的提交）会抛 `RuntimeError`，不会返回一个查不到的任务 ID。关闭前已经排队的任务仍不保证执行；关闭仍会清空任务状态
+- 关闭任务池时，还在排队、之后不会执行的任务会按“已取消”处理：关闭前已经在等它的 `get_task_result`、`wait`、`get_future().result()` 立刻返回，取结果抛 `CancelledError`。此前这些等待不会返回（不传超时时会一直挂住）；已经在执行的任务不受影响，仍会给出结果
 - 任务失败时，`get_task_result` 再抛任务函数抛出的原始异常，类型和错误信息都不变；此前统一抛 `RuntimeError`。靠捕获 `RuntimeError` 判断任务失败的代码，要改成捕获具体的异常类型或 `Exception`。原来的异常对象已经被清理掉时，仍然抛 `RuntimeError`
 - `get_task_result` 等结果的方式变了：任务一跑完立刻返回，不再每隔一段时间查一次。返回之前会先把任务最后的状态写完，所以它返回之后马上查状态，看到的一定是最终状态。原来的 `poll_interval` 参数还保留着，但已经不起作用
 - `priority` 现在是 `submit_task` 自己的参数，不会再传给任务函数。任务函数如果有同名的参数，需要换个名字

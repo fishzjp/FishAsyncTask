@@ -212,7 +212,7 @@ get_future(task_id: str) -> TaskFuture
 !!! note
     - 任务失败时，`result()` 再抛任务自己的异常，`exception()` 返回它
     - 任务跑完之前 `running()` 一直是 False；想知道任务是不是正在执行，用 `get_task_status`
-    - 已知情况：`shutdown()` 时还在排队、之后不会再执行的任务，这个对象一直不会有结果，不带超时的 `result()` 会一直等下去
+    - 关闭任务池时还没开始的任务会被取消：关闭前已经在等它的代码会收到 `CancelledError`（这个对象进入已取消状态）。已经在执行的任务不受影响，仍会给出结果
 
 ### `wait`
 
@@ -222,7 +222,7 @@ wait(task_ids: Iterable[str], timeout: Optional[float] = None, return_when: str 
 
 一次等一批任务跑完，返回（已完成的 ID，没完成的 ID）两组
 
-用法和 `concurrent.futures.wait` 一样，只是传入的是任务 ID。已取消的任务算已完成。任务一跑完立刻返回，不用反复去问。这里只负责等，不替你取结果：取结果用 `get_task_result` 或 `get_future().result()`。
+用法和 `concurrent.futures.wait` 一样，只是传入的是任务 ID。已取消的任务算已完成；任务池关闭时还没开始的任务也算已完成，取结果会抛 `CancelledError`。任务一跑完立刻返回，不用反复去问。这里只负责等，不替你取结果：取结果用 `get_task_result` 或 `get_future().result()`。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -286,7 +286,7 @@ get_task_result(task_id: str, timeout: Optional[float] = None, poll_interval: fl
 
 - `ValueError`：任务不存在（没提交过，或者状态信息已经被清掉）
 - `TimeoutError`：等了 `timeout` 这么久任务还没跑完。任务本身不受影响，继续在跑
-- `CancelledError`：任务已经被 `cancel_task` 取消。可以单独捕获 `concurrent.futures.CancelledError`，把取消和其他错误分开处理
+- `CancelledError`：任务已经被 `cancel_task` 取消，或者任务池关闭时它还没开始。可以单独捕获 `concurrent.futures.CancelledError`，把取消和其他错误分开处理
 - `BaseException`：任务失败时，再抛任务函数抛出的原始异常
 - `RuntimeError`：任务失败了，但拿不到原始的异常对象：它已经被清掉，或者任务是因为 `KeyboardInterrupt` 而中断的
 
@@ -333,7 +333,7 @@ shutdown() -> None
 
 - `submit_task` 抛 `RuntimeError`
 - `get_task_status` 返回 None，`get_task_result` 抛 `ValueError`
-- 还在排队的任务不会被执行；正在运行的任务最多再等 2 秒左右（`DEFAULT_THREAD_JOIN_TIMEOUT`），还没跑完的不再等，让它在后台自己跑完，之后给出的结果被丢掉
+- 还在排队的任务不会被执行；正在等它们结果的调用方会收到 `CancelledError`。正在运行的任务最多再等 2 秒左右（`DEFAULT_THREAD_JOIN_TIMEOUT`），还没跑完的不再等，让它在后台自己跑完，之后给出的结果被丢掉
 
 可以重复调用，只有第一次生效。已经关闭的任务池不能重新打开，想重头来得先 `destroy_instance`。用在 `with` 语句里时，离开 `with` 块会自动调用它。
 

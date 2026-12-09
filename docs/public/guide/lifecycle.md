@@ -48,7 +48,7 @@ report.shutdown()
 
 - 不再接收新任务：还没排进队列的提交会抛 `RuntimeError`，包括正在等排队位置的提交
 - 所有任务的状态信息被清空：`get_task_status` 返回 `None`，`get_task_result` 抛 `ValueError`
-- 还在排队的任务不会被执行
+- 还在排队的任务不会被执行；等它们结果的代码会收到 `CancelledError`
 - 正在运行的任务最多再等 2 秒左右；还没跑完的不再等，让它在后台自己跑完，之后给出的结果会被丢掉
 
 `shutdown` 可以重复调用，只有第一次生效。任务池空闲时，`shutdown` 立刻返回。

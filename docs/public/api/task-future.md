@@ -7,7 +7,7 @@
 
 用它等结果（`result`）、取异常（`exception`）、挂完成回调（`add_done_callback`），用法和标准库的 `Future` 一样，也可以直接交给 `concurrent.futures` 的 `wait`、`as_completed`。唯一的区别是 `cancel()`：它做的是 `TaskManager.cancel_task`，排队中的任务取消后保证不会被执行。
 
-已知情况：`shutdown()` 时还在排队、之后不会再执行的任务，这个对象一直不会有结果，不带超时的 `result()` 会一直等下去。
+关闭任务池时还没开始的任务会被取消：关闭前已经在等它的代码会收到 `CancelledError`（这个对象进入已取消状态）。已经在执行的任务不受影响，仍会给出结果。
 
 ## 类属性
 

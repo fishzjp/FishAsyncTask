@@ -53,7 +53,7 @@ pool.shutdown()
 
 ### get_task_result 一直不返回
 
-`get_task_result` 会一直等到任务跑完。不想一直等，就传 `timeout`。还有一种情况会等不到头：等待期间任务池被 `shutdown()` 关掉，而这个任务当时还在排队、之后不会再执行。它不会有结果，等它的代码（`get_task_result`、`wait`、`get_future().result()`）也就不会返回，除非设了 `timeout`。所以关闭之前，先把该等的任务等完。
+`get_task_result` 会一直等到任务跑完。不想一直等，就传 `timeout`。如果等待期间任务池被 `shutdown()` 关掉，而这个任务当时还在排队、没开始执行，它会立刻结束等待并抛 `CancelledError`；已经在执行的任务不受影响，仍会给出结果。关闭前已经拿到结果的任务也照常返回。
 
 ### get_task_status 返回 None
 
