@@ -657,8 +657,9 @@ class TaskManager:
             - 任务失败时，``result()`` 再抛任务自己的异常，``exception()`` 返回它
             - 任务跑完之前 ``running()`` 一直是 False；想知道任务是不是正在执行，
               用 ``get_task_status``
-            - 已知情况：``shutdown()`` 时还在排队、之后不会再执行的任务，这个对象
-              一直不会有结果，不带超时的 ``result()`` 会一直等下去
+            - 关闭任务池时还没开始的任务会被取消：这个对象进入已取消状态，
+              ``result()`` 抛 ``CancelledError``。已经在执行的任务不受影响，仍会
+              给出结果
         """
         status = self.get_task_status(task_id)
         if status is None:
@@ -703,8 +704,9 @@ class TaskManager:
         一次等一批任务跑完，返回（已完成的 ID，没完成的 ID）两组
 
         用法和 ``concurrent.futures.wait`` 一样，只是传入的是任务 ID。已取消的任务
-        算已完成。任务一跑完立刻返回，不用反复去问。这里只负责等，不替你取结果：
-        取结果用 ``get_task_result`` 或 ``get_future().result()``。
+        算已完成；任务池关闭时还没开始的任务也算已完成，取结果会抛
+        ``CancelledError``。任务一跑完立刻返回，不用反复去问。这里只负责等，不替你
+        取结果：取结果用 ``get_task_result`` 或 ``get_future().result()``。
 
         Args:
             task_ids: 任务 ID 的列表（任何可以遍历的对象），重复的 ID 自动去掉
@@ -791,8 +793,9 @@ class TaskManager:
             ValueError: 任务不存在（没提交过，或者状态信息已经被清掉）
             TimeoutError: 等了 ``timeout`` 这么久任务还没跑完。任务本身不受影响，
                 继续在跑
-            CancelledError: 任务已经被 ``cancel_task`` 取消。可以单独捕获
-                ``concurrent.futures.CancelledError``，把取消和其他错误分开处理
+            CancelledError: 任务已经被 ``cancel_task`` 取消，或者任务池关闭时它还
+                没开始。可以单独捕获 ``concurrent.futures.CancelledError``，把取消
+                和其他错误分开处理
             BaseException: 任务失败时，再抛任务函数抛出的原始异常
             RuntimeError: 任务失败了，但拿不到原始的异常对象：它已经被清掉，
                 或者任务是因为 KeyboardInterrupt 而中断的
@@ -904,7 +907,8 @@ class TaskManager:
 
         - ``submit_task`` 抛 RuntimeError
         - ``get_task_status`` 返回 None，``get_task_result`` 抛 ValueError
-        - 还在排队的任务不会被执行；正在运行的任务最多再等 2 秒左右
+        - 还在排队的任务不会被执行；正在等它们结果的调用方会收到
+          ``CancelledError``。正在运行的任务最多再等 2 秒左右
           （DEFAULT_THREAD_JOIN_TIMEOUT），还没跑完的不再等，让它在后台自己跑完，
           之后给出的结果被丢掉
 
@@ -936,6 +940,12 @@ class TaskManager:
 
         # 等待所有工作线程退出
         self.worker_manager.wait_for_threads_exit(self.DEFAULT_THREAD_JOIN_TIMEOUT)
+
+        # 还没开始的任务不会再执行：清掉它们的载荷，并让等结果的调用方
+        # 立刻拿到取消结局，而不是一直等一个永远不会有的结果。已经取走
+        # 载荷、正在执行的任务不在此列，它们的等待者仍会拿到结果
+        for task_id in self.task_queue.drain_pending():
+            self.status_manager.future_registry.resolve_cancelled(task_id)
 
         # 唤醒清理线程并等待其退出：它正在两次清理之间分段等待，不唤醒的话
         # shutdown 要陪它等完当前这一段

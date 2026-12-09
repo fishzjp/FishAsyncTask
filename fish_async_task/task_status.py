@@ -1215,8 +1215,8 @@ class TaskFuture(Future):
     ``cancel()``：它做的是 ``TaskManager.cancel_task``，排队中的任务取消后保证
     不会被执行。
 
-    已知情况：``shutdown()`` 时还在排队、之后不会再执行的任务，这个对象一直
-    不会有结果，不带超时的 ``result()`` 会一直等下去。
+    关闭任务池时还没开始的任务会被取消：这个对象进入已取消状态，
+    ``result()`` 抛 ``CancelledError``。已经在执行的任务不受影响，仍会给出结果。
     """
 
     def __init__(self, task_id: str, cancel_delegate: Optional[Callable[[str], bool]]):

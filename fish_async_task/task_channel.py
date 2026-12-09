@@ -18,7 +18,7 @@ import queue
 import threading
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from ._adapters import PriorityTaskQueueAdapter, get_priority_queue
 from .performance.priority_queue import _QueueClosed
@@ -156,6 +156,18 @@ class TaskChannel:
 
     def task_done(self) -> None:
         """queue.Queue 兼容占位；本项目未使用 join() 语义"""
+
+    def drain_pending(self) -> List[str]:
+        """清掉还没被工作线程取走的任务，返回不会再执行的任务 ID
+
+        关闭时工作线程已经收过退出信号；此时清掉载荷表里剩下的任务，取到
+        这些 ID 的线程会发现载荷已不在，于是跳过。已经取走载荷的任务不在
+        返回值里，会继续执行。
+        """
+        with self._payload_lock:
+            task_ids = list(self._payloads)
+            self._payloads.clear()
+        return task_ids
 
     def clear(self) -> None:
         """清空队列与载荷表（shutdown 时调用）"""
