@@ -82,6 +82,7 @@ impl PyPriorityTaskQueue {
 
     /// 向队列添加任务。只有关闭信号使用 control，不跳过容量限制。
     /// 返回 true（成功）、false（队列满或超时）或 None（停止接收）。
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (priority, task_id, submit_time, block=true, timeout=None, *, control=false))]
     fn put(
         &self,
