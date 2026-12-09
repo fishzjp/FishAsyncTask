@@ -8,8 +8,8 @@
 - 底层优先级队列只存储 task_id（Rust 侧不持有 PyObject，避免跨语言
   引用计数问题）；函数与参数存放在 Python 侧的 _payloads 旁路表。
 - 关闭哨兵：put(None)/put_nowait(None) 入队一个带唯一 id 的哨兵项，
-  get 取到哨兵时返回 None——与旧 queue.Queue 直接传 None 的语义一致。
-  哨兵取最低优先级，保证"先清存量任务再退出"的关闭顺序。
+  get 取到哨兵时返回 None。停止接收普通任务后仍可放入哨兵。
+  哨兵优先级最低；关闭时不保证执行完已排队的任务。
 - worker 兼容接口：get/put/put_nowait/qsize/empty/full/task_done，
   worker/core.py 主循环无需任何改动。
 """
@@ -21,6 +21,7 @@ import uuid
 from typing import Dict, Optional
 
 from ._adapters import PriorityTaskQueueAdapter, get_priority_queue
+from .performance.priority_queue import _QueueClosed
 from .types import TaskTuple
 
 _SENTINEL_PREFIX = "__fish_shutdown__:"
@@ -49,6 +50,10 @@ class TaskChannel:
         self._payloads: Dict[str, TaskTuple] = {}
         self._payload_lock = threading.Lock()
 
+    def close_admission(self) -> bool:
+        """停止接收普通任务；只有第一次关闭返回 True。"""
+        return self._queue.close_admission()
+
     def put_task(
         self,
         task: TaskTuple,
@@ -67,6 +72,7 @@ class TaskChannel:
 
         Raises:
             queue.Full: 队列满（非阻塞模式，或阻塞等待超时）
+            _QueueClosed: 已停止接收普通任务
         """
         task_id = task[0]
         with self._payload_lock:
@@ -78,7 +84,7 @@ class TaskChannel:
                 block=block,
                 timeout=timeout,
             )
-        except queue.Full:
+        except (queue.Full, _QueueClosed):
             # 入队失败必须回滚旁路表，否则载荷泄漏
             with self._payload_lock:
                 self._payloads.pop(task_id, None)
@@ -115,11 +121,7 @@ class TaskChannel:
 
     def put_nowait(self, item: Optional[TaskTuple]) -> None:
         """queue.Queue 兼容接口；item 为 None 时入队关闭哨兵"""
-        if item is None:
-            # 哨兵 id 必须唯一：底层 task_ids 为集合，重复 id 会少计 qsize
-            self._queue.put(_SENTINEL_PREFIX + uuid.uuid4().hex, _SHUTDOWN_PRIORITY, block=False)
-        else:
-            self.put_task(item, block=False)
+        self.put(item, block=False)
 
     def put(
         self,
@@ -129,11 +131,13 @@ class TaskChannel:
     ) -> None:
         """queue.Queue 兼容接口；item 为 None 时入队关闭哨兵"""
         if item is None:
+            # 哨兵 id 必须唯一：底层 task_ids 为集合，重复 id 会少计 qsize
             self._queue.put(
                 _SENTINEL_PREFIX + uuid.uuid4().hex,
                 _SHUTDOWN_PRIORITY,
                 block=block,
                 timeout=timeout,
+                control=True,
             )
         else:
             self.put_task(item, block=block, timeout=timeout)

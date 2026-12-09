@@ -81,13 +81,13 @@ submit_task(func: Callable[..., Any], *args: Any, block: bool = False, timeout: 
 
 - [`TaskQueueFullError`](index.md#taskqueuefullerror)：排队的位置满了：`block=False` 时立刻抛出；`block=True` 时等到 `timeout` 还没等到位置也抛出
 - `ValueError`：`priority` 不是整数（bool 也不行），或者超出有效范围
-- `RuntimeError`：任务池已经 `shutdown`（和 `ThreadPoolExecutor` 一样）
+- `RuntimeError`：任务还没排进队列，任务池就开始关闭；等待排队位置的提交也会被拒绝
 
 !!! note
     - 几个任务可能同时执行，共用的数据要自己加锁
     - `block`、`timeout`、`priority` 是 `submit_task` 自己要用的参数，不会传给任务函数；任务函数刚好需要同名的参数时，用 `functools.partial` 包一层，或者给参数换个名字
     - 任务的状态从 pending（排队中）开始，开始执行时变成 running，结束时是 completed、failed 或 cancelled
-    - 已知情况：和 `shutdown()` 同时发生的提交，极小概率被收下却没有线程执行，也查不到状态；先提交、后关闭的正常顺序不受影响
+    - 若任务先排进队列，提交仍可能在关闭后才返回 ID。这不保证任务会执行，也不保证关闭后还能查询它
 
 ```python
 from fish_async_task import TaskManager
@@ -338,7 +338,7 @@ shutdown() -> None
 可以重复调用，只有第一次生效。已经关闭的任务池不能重新打开，想重头来得先 `destroy_instance`。用在 `with` 语句里时，离开 `with` 块会自动调用它。
 
 !!! note
-    - 已知情况：和 `shutdown()` 同时发生的提交，极小概率被收下却没有线程执行
+    - 关闭先于入队时拒绝提交；已经排进队列的任务仍按上述规则处理
     - 用同一个 `instance_key` 拿到的都是这个任务池，关闭它会影响到所有用到它的地方
 
 ### `destroy_instance`

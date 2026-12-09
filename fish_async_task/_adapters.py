@@ -41,6 +41,7 @@ except ImportError:
 
 
 from .performance.priority_queue import PriorityTaskQueue as PythonPriorityTaskQueue
+from .performance.priority_queue import _QueueClosed
 
 # 导入 Python 回退实现
 from .task_status import ShardedTaskStatusWithExpiry
@@ -227,13 +228,23 @@ class PriorityTaskQueueAdapter:
         Returns:
             优先级队列实例（Rust 或 Python 实现）
         """
-        if _rust_available():
+        # 旧工作树或部分升级可能留下缺少停止接收接口的 Rust 扩展。
+        if _rust_available() and hasattr(PyPriorityTaskQueue, "close_admission"):
             return _RustPriorityTaskQueueAdapter(maxsize)
-        else:
-            return _PythonPriorityTaskQueueAdapter(maxsize)
+        return _PythonPriorityTaskQueueAdapter(maxsize)
+
+    def close_admission(self) -> bool:
+        """停止接收普通任务；只有第一次关闭返回 True。"""
+        raise NotImplementedError
 
     def put(
-        self, task_id: str, priority: int, block: bool = True, timeout: Optional[float] = None
+        self,
+        task_id: str,
+        priority: int,
+        block: bool = True,
+        timeout: Optional[float] = None,
+        *,
+        control: bool = False,
     ) -> None:
         """向队列添加任务；队列满（非阻塞或等待超时）抛 queue.Full"""
         raise NotImplementedError
@@ -265,13 +276,26 @@ class _RustPriorityTaskQueueAdapter(PriorityTaskQueueAdapter):
     def __init__(self, maxsize: int) -> None:
         self._rust: "PyPriorityTaskQueue" = PyPriorityTaskQueue(maxsize)  # type: ignore[name-defined]
 
+    def close_admission(self) -> bool:
+        """停止接收普通任务；只有第一次关闭返回 True。"""
+        return cast(bool, self._rust.close_admission())
+
     def put(
-        self, task_id: str, priority: int, block: bool = True, timeout: Optional[float] = None
+        self,
+        task_id: str,
+        priority: int,
+        block: bool = True,
+        timeout: Optional[float] = None,
+        *,
+        control: bool = False,
     ) -> None:
         import time
 
-        # Rust 侧满/超时返回 False，映射为标准库 queue.Full
-        if not self._rust.put(priority, task_id, time.time(), block, timeout):
+        # Rust 侧 False 表示满或超时，None 表示停止接收。
+        accepted = self._rust.put(priority, task_id, time.time(), block, timeout, control=control)
+        if accepted is None:
+            raise _QueueClosed()
+        if not accepted:
             raise _stdlib_queue.Full()
 
     def get(self, block: bool = True, timeout: Optional[float] = None) -> str:
@@ -300,8 +324,18 @@ class _PythonPriorityTaskQueueAdapter(PriorityTaskQueueAdapter):
     def __init__(self, maxsize: int) -> None:
         self._inner: PythonPriorityTaskQueue = PythonPriorityTaskQueue(maxsize=maxsize)
 
+    def close_admission(self) -> bool:
+        """停止接收普通任务；只有第一次关闭返回 True。"""
+        return self._inner.close_admission()
+
     def put(
-        self, task_id: str, priority: int, block: bool = True, timeout: Optional[float] = None
+        self,
+        task_id: str,
+        priority: int,
+        block: bool = True,
+        timeout: Optional[float] = None,
+        *,
+        control: bool = False,
     ) -> None:
         # Python PriorityTaskQueue 需要完整的任务对象
         import time
@@ -316,7 +350,7 @@ class _PythonPriorityTaskQueueAdapter(PriorityTaskQueueAdapter):
             kwargs={},
             submit_time=time.time(),
         )
-        self._inner.put(task, block=block, timeout=timeout)
+        self._inner.put(task, block=block, timeout=timeout, control=control)
 
     def get(self, block: bool = True, timeout: Optional[float] = None) -> str:
         task = self._inner.get(block=block, timeout=timeout)

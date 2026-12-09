@@ -32,6 +32,10 @@ class PrioritizedTask:
     submit_time: float = field(compare=True, default_factory=time.time)
 
 
+class _QueueClosed(RuntimeError):
+    """普通任务不能再入队。"""
+
+
 class PriorityTaskQueue:
     """优先级任务队列"""
 
@@ -48,12 +52,24 @@ class PriorityTaskQueue:
         self._not_empty = threading.Condition(self._lock)
         self._not_full = threading.Condition(self._lock)
         self._task_ids: Set[str] = set()
+        self._admission_closed = False
+
+    def close_admission(self) -> bool:
+        """停止接收普通任务；只有第一次关闭返回 True。"""
+        with self._not_full:
+            if self._admission_closed:
+                return False
+            self._admission_closed = True
+            self._not_full.notify_all()
+            return True
 
     def put(
         self,
         task: PrioritizedTask,
         block: bool = True,
         timeout: Optional[float] = None,
+        *,
+        control: bool = False,
     ) -> None:
         """
         添加任务到队列
@@ -62,25 +78,26 @@ class PriorityTaskQueue:
             task: 优先级任务
             block: 队列满时是否阻塞等待空间
             timeout: 阻塞等待的超时时间（秒），None 表示无限等待
+            control: 仅关闭信号使用，不受停止接收的限制
 
         Raises:
             queue.Full: 队列满（非阻塞模式，或阻塞等待超时）
+            _QueueClosed: 队列已停止接收普通任务
         """
         with self._not_full:
-            if self.maxsize > 0:
+            if self._admission_closed and not control:
+                raise _QueueClosed()
+            if self.maxsize > 0 and len(self._queue) >= self.maxsize:
                 if not block:
-                    if len(self._queue) >= self.maxsize:
+                    raise queue.Full()
+                deadline = None if timeout is None else time.monotonic() + timeout
+                while len(self._queue) >= self.maxsize:
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
                         raise queue.Full()
-                else:
-                    deadline = None if timeout is None else time.monotonic() + timeout
-                    while len(self._queue) >= self.maxsize:
-                        if deadline is None:
-                            self._not_full.wait()
-                        else:
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                raise queue.Full()
-                            self._not_full.wait(timeout=remaining)
+                    self._not_full.wait(timeout=remaining)
+                    if self._admission_closed and not control:
+                        raise _QueueClosed()
 
             heapq.heappush(self._queue, task)
             self._task_ids.add(task.task_id)
