@@ -81,7 +81,7 @@ submit_task(func: Callable[..., Any], *args: Any, block: bool = False, timeout: 
 
 - [`TaskQueueFullError`](index.md#taskqueuefullerror)：排队的位置满了：`block=False` 时立刻抛出；`block=True` 时等到 `timeout` 还没等到位置也抛出
 - `ValueError`：`priority` 不是整数（bool 也不行），或者超出有效范围
-- `RuntimeError`：任务还没真正排进队列，任务池就开始关闭。正在等排队位置的提交也会被唤醒，且不会返回任务 ID
+- `RuntimeError`：任务还没排进队列，任务池就开始关闭；等待排队位置的提交也会被拒绝
 
 !!! note
     - 几个任务可能同时执行，共用的数据要自己加锁
@@ -338,7 +338,7 @@ shutdown() -> None
 可以重复调用，只有第一次生效。已经关闭的任务池不能重新打开，想重头来得先 `destroy_instance`。用在 `with` 语句里时，离开 `with` 块会自动调用它。
 
 !!! note
-    - 关闭先于入队时拒绝提交；已经排进队列的任务仍按下面的关闭规则处理
+    - 关闭先于入队时拒绝提交；已经排进队列的任务仍按上述规则处理
     - 用同一个 `instance_key` 拿到的都是这个任务池，关闭它会影响到所有用到它的地方
 
 ### `destroy_instance`
