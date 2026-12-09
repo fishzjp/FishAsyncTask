@@ -1215,8 +1215,9 @@ class TaskFuture(Future):
     ``cancel()``：它做的是 ``TaskManager.cancel_task``，排队中的任务取消后保证
     不会被执行。
 
-    关闭任务池时还没开始的任务会被取消：这个对象进入已取消状态，
-    ``result()`` 抛 ``CancelledError``。已经在执行的任务不受影响，仍会给出结果。
+    关闭任务池时还没开始的任务会被取消：关闭前已经在等它的代码会收到
+    ``CancelledError``（这个对象进入已取消状态）。已经在执行的任务不受影响，
+    仍会给出结果。
     """
 
     def __init__(self, task_id: str, cancel_delegate: Optional[Callable[[str], bool]]):
@@ -1254,10 +1255,9 @@ class FutureRegistry:
     内存安全说明：
     - 条目仅在飞等待者：register 时写入、resolve 时移除，上限为并发
       等待数，无需 TTL/容量上限
-    - 已知边界：shutdown 时仍排在队列中、永远不会执行的任务，其句柄
-      不会被回填（等待者不会唤醒，条目留在注册表）——与
-      ThreadPoolExecutor.shutdown() 默认行为一致；已开始执行的任务不受
-      影响，完成后照常回填
+    - 关闭时不排空：已经排进队列、但还没被工作线程取走的任务会被清掉，
+      它们的等待句柄按取消处理并唤醒等待者；已经开始执行的任务不受影响，
+      完成后照常回填
     - 与任务状态记录生命周期解耦：clear_task_status 不影响在飞
       等待，worker 完成时照常回填
 

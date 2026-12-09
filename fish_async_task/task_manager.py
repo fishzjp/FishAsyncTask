@@ -657,9 +657,9 @@ class TaskManager:
             - 任务失败时，``result()`` 再抛任务自己的异常，``exception()`` 返回它
             - 任务跑完之前 ``running()`` 一直是 False；想知道任务是不是正在执行，
               用 ``get_task_status``
-            - 关闭任务池时还没开始的任务会被取消：这个对象进入已取消状态，
-              ``result()`` 抛 ``CancelledError``。已经在执行的任务不受影响，仍会
-              给出结果
+            - 关闭任务池时还没开始的任务会被取消：关闭前已经在等它的代码会
+              收到 ``CancelledError``（这个对象进入已取消状态）。已经在执行的任务
+              不受影响，仍会给出结果
         """
         status = self.get_task_status(task_id)
         if status is None:
